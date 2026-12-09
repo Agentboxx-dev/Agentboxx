@@ -453,7 +453,7 @@ Apache-2.0. See [LICENSE](LICENSE).
 Verify agent-authored PRs automatically in your repository:
 
 ```yaml
-- uses: Agentboxx-dev/Agentboxx/.github/actions/verify@v1
+- uses: Agentboxx-dev/Agentboxx/.github/actions/verify@main
   with:
     log-path: runs/session.ndjson
 ```
