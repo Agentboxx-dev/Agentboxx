@@ -1,0 +1,23 @@
+[package]
+name = "agentboxx-fast"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "Optional Rust acceleration for agentboxx workspace hashing and ReDoS-safe secret redaction."
+
+[lib]
+name = "_agentbox_fast"
+crate-type = ["cdylib", "rlib"]
+
+[features]
+default = []
+python = ["dep:pyo3"]
+extension-module = ["pyo3/extension-module"]
+
+[dependencies]
+hex = "0.4"
+once_cell = "1.19"
+pyo3 = { version = "0.22", optional = true }
+rayon = "1.10"
+regex = "1.11"
+sha2 = "0.10"

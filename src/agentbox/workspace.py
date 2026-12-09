@@ -9,6 +9,11 @@ import os
 import stat
 import time
 
+try:
+    import _agentbox_fast
+except ImportError:
+    _agentbox_fast = None
+
 DEFAULT_IGNORE = frozenset({".git", "__pycache__", "node_modules", ".venv",
                             ".pytest_cache", ".mypy_cache", ".ruff_cache"})
 MAX_HASH_BYTES = 5 * 1024 * 1024        # larger files are hashed by size + mtime
@@ -25,6 +30,9 @@ def _sha_file(path: str):
     except OSError:
         return None
     return h.hexdigest()
+
+
+_DEFAULT_SHA_FILE = _sha_file
 
 
 def _entry(full: str, rel: str, max_file_bytes: int, use_cache: bool, now: int, seen: dict) -> bytes:
@@ -61,6 +69,17 @@ def workspace_hash(root: str, ignore=None, max_file_bytes: int = MAX_HASH_BYTES,
     ignore = DEFAULT_IGNORE if ignore is None else frozenset(ignore)
     root = os.path.abspath(root)
     now = time.time_ns()
+    if _agentbox_fast is not None and _sha_file is _DEFAULT_SHA_FILE:
+        prefix = root + os.sep
+        cache_in = {k: v for k, v in _CACHE.items() if k.startswith(prefix)} if use_cache else None
+        digest, seen = _agentbox_fast.workspace_hash(
+            root, sorted(ignore), int(max_file_bytes), now, cache_in
+        )
+        if use_cache:
+            for k in [k for k in _CACHE if k.startswith(prefix) and k not in seen]:
+                del _CACHE[k]
+            _CACHE.update(seen)
+        return digest
     seen: dict = {}
     h = hashlib.sha256()
     for dirpath, dirnames, filenames in os.walk(root, followlinks=False):

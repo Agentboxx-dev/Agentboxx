@@ -41,6 +41,7 @@ dev = ["pytest", "pytest-cov", "ruff", "jsonschema", "rich>=13.0"]
 ui = ["rich>=13.0"]
 langchain = ["langchain-core>=0.1.0"]
 embeddings = ["fastembed>=0.2.0"]
+fast = ["agentboxx-fast>=0.1.0"]
 
 [project.scripts]
 agentbox = "agentbox.cli:main"

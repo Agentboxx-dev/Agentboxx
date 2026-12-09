@@ -7,6 +7,11 @@ with add_pattern().
 """
 import re
 
+try:
+    import _agentbox_fast
+except ImportError:
+    _agentbox_fast = None
+
 _NAME = (r"[A-Za-z0-9_.-]*(?:password|passwd|secret|token|api[_-]?key|"
          r"access[_-]?key|private[_-]?key)[A-Za-z0-9_.-]*")
 _NOT_DONE = r"(?!\[REDACTED:)"   # do not re-redact text a specific pattern already replaced
@@ -39,6 +44,33 @@ PATTERNS = [
 ]
 
 
+
+_DEFAULT_BUILTINS = list(PATTERNS)
+_BUILTIN_COUNT = len(_DEFAULT_BUILTINS)
+
+
+def _compile_fast_extra(pattern: str, repl: str):
+    if _agentbox_fast is None or "\\" in repl:
+        return None
+    try:
+        return _agentbox_fast.FastLiteralRegex(pattern)
+    except ValueError:
+        return None
+
+
+def _apply_rules(text: str, extra_rules, counts: dict[str, int]) -> str:
+    for item in extra_rules:
+        name, rx, repl = item[0], item[1], item[2]
+        fast_rx = item[3] if len(item) > 3 else _compile_fast_extra(rx.pattern, repl)
+        if fast_rx is not None:
+            text, n = fast_rx.subn(repl, text)
+        else:
+            text, n = rx.subn(repl, text)
+        if n:
+            counts[name] = counts.get(name, 0) + n
+    return text
+
+
 def add_pattern(name: str, regex: str, replacement: str | None = None):
     """Register an extra pattern, e.g. add_pattern('internal_id', r'INT-[0-9]{8}')."""
     PATTERNS.append((name, re.compile(regex), replacement or f"[REDACTED:{name}]"))
@@ -49,10 +81,12 @@ def redact(text: str):
     counts: dict[str, int] = {}
     if not text:
         return text, counts
-    for name, rx, repl in PATTERNS:
-        text, n = rx.subn(repl, text)
-        if n:
-            counts[name] = counts.get(name, 0) + n
+    if _agentbox_fast is not None and PATTERNS[:_BUILTIN_COUNT] == _DEFAULT_BUILTINS:
+        text, counts = _agentbox_fast.redact_builtins(text)
+        extra = PATTERNS[_BUILTIN_COUNT:]
+    else:
+        extra = PATTERNS
+    text = _apply_rules(text, extra, counts)
     return text, counts
 
 
@@ -152,7 +186,7 @@ class Redactor:
                         f"Each pattern must be (name, regex) or "
                         f"(name, regex, replacement): {entry!r}"
                     )
-                self._patterns.append((name, re.compile(pat), replacement))
+                self._patterns.append((name, re.compile(pat), replacement, _compile_fast_extra(pat, replacement)))
 
     # ------------------------------------------------------------------
     # Core redaction methods — same contract as the module-level functions
@@ -163,10 +197,12 @@ class Redactor:
         counts: dict[str, int] = {}
         if not text:
             return text, counts
-        for name, rx, repl in self._patterns:
-            text, n = rx.subn(repl, text)
-            if n:
-                counts[name] = counts.get(name, 0) + n
+        if _agentbox_fast is not None and self._patterns[:_BUILTIN_COUNT] == _DEFAULT_BUILTINS:
+            text, counts = _agentbox_fast.redact_builtins(text)
+            extra = self._patterns[_BUILTIN_COUNT:]
+        else:
+            extra = self._patterns
+        text = _apply_rules(text, extra, counts)
         return text, counts
 
     def redact_all(

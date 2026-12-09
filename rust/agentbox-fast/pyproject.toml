@@ -1,0 +1,14 @@
+[build-system]
+requires = ["maturin>=1.7,<2.0"]
+build-backend = "maturin"
+
+[project]
+name = "agentboxx-fast"
+version = "0.1.0"
+description = "Optional Rust acceleration for agentboxx"
+requires-python = ">=3.10"
+license = { text = "Apache-2.0" }
+
+[tool.maturin]
+features = ["python", "extension-module"]
+module-name = "_agentbox_fast"
