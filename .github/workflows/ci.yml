@@ -63,3 +63,27 @@ jobs:
       - run: pip install -e ".[dev]"
       - name: Tests (skip Docker-dependent)
         run: pytest -k "not docker and not container" --ignore=tests/test_docker_backend.py
+  cross-verify-rust:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+          targets: wasm32-unknown-unknown
+      - name: Check, test, and build Rust & WASM verifiers
+        working-directory: verifiers/rust
+        run: |
+          cargo fmt --all -- --check
+          cargo clippy --all-targets -- -D warnings
+          cargo test
+          cargo build -p agentbox-verify --release
+          cargo build -p agentbox-verifier-wasm --target wasm32-unknown-unknown --release
+      - run: pip install -e . cryptography
+      - name: Cross-verify Python and Rust
+        run: |
+          python scripts/crosscheck_go.py verifiers/rust/target/release/agentbox-verify
+          python scripts/crosscheck_rust.py verifiers/rust/target/release/agentbox-verify
