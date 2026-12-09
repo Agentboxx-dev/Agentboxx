@@ -106,6 +106,7 @@ jobs:
       - name: Build extension and run parity + benchmark checks
         run: |
           pip install -e ".[dev]" maturin
-          maturin develop --manifest-path rust/agentbox-fast/Cargo.toml --release
+          maturin build --manifest-path rust/agentbox-fast/Cargo.toml --release --out /tmp/dist-fast
+          pip install /tmp/dist-fast/*.whl
           pytest -q tests/test_workspace.py tests/test_redact.py tests/test_fast_parity.py
           python scripts/benchmark_fast.py
