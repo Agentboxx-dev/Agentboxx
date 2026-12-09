@@ -4,9 +4,9 @@ Thanks for helping. agentbox is a security-flavored project: its value is that i
 
 ## Before you start
 
-1. **Find or open an issue.** Comment that you want to take it and wait to be assigned. This avoids two people doing the same work.
-2. **Say what you can't do.** If part of an issue needs something you don't have (for example an API key or Docker), say so in the issue and propose a split. Don't leave checklist items silently undone.
-3. **Ask before large changes.** If you think something outside the issue needs changing, open a separate issue or ask in the thread first.
+1. **No assignment wait needed.** Pick an open issue, check that no PR is already open for it, leave a quick comment (`"Working on this"`), and start coding right away — you do not need to wait to be assigned.
+2. **Say what you can't test.** If part of an issue needs something you don't have (for example an API key, Docker, or Windows/Linux), say so in your PR and note what wasn't run.
+3. **Ask before large core changes.** For big refactors or changes to `signer.py`, detector thresholds, or `.github/workflows/`, ask in an issue first so your work isn't wasted.
 
 ## Setup
 
