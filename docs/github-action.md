@@ -4,7 +4,7 @@ Automate verification of autonomous agent flight logs and evidence bundles direc
 
 ## Usage
 
-Use the action in your GitHub Actions workflow:
+Use the action in your GitHub Actions workflow (replace `@main` with a release tag such as `@v0.4.1` if you want a pinned ref):
 
 ```yaml
 name: Verify Agent Flight Log
@@ -20,7 +20,7 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Verify Agent Execution Log
-        uses: Agentboxx-dev/Agentboxx/.github/actions/verify@v1
+        uses: Agentboxx-dev/Agentboxx/.github/actions/verify@main
         with:
           log-path: runs/agent-session.ndjson
 ```
@@ -29,7 +29,7 @@ jobs:
 
 ```yaml
       - name: Verify Signed Evidence Bundle
-        uses: Agentboxx-dev/Agentboxx/.github/actions/verify@v1
+        uses: Agentboxx-dev/Agentboxx/.github/actions/verify@main
         with:
           log-path: runs/agent-session.agentbox.zip
           pubkey: ${{ secrets.AGENTBOXX_ED25519_PUBKEY }}
@@ -39,7 +39,7 @@ jobs:
 
 | Input | Description | Required | Default |
 |---|---|---|---|
-| `log-path` | Path to `.ndjson`, `.ndjson.gz`, or `.json.zip` bundle | **Yes** | — |
+| `log-path` | Path to `.ndjson`, `.ndjson.gz`, or `.agentbox.zip` bundle | **Yes** | — |
 | `pubkey` | Path or hex string of the Ed25519 public key | No | `""`|
 | `key` | HMAC symmetric secret key or path to key file | No | `""` |
 
@@ -47,7 +47,7 @@ jobs:
 
 | Output | Description |
 |---|---|
-]| `verified` | `"true"` if log is intact, `"false"` otherwise |
+| `verified` | `"true"` if log is intact, `"false"` otherwise |
 | `exit-code` | Exit code from `agentbox verify` |
 
 ## Features
