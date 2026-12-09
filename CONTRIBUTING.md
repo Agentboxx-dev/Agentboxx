@@ -106,9 +106,13 @@ If you find a way for sandboxed code to read, edit or delete the signing key or 
 
 ## Good first contributions
 
-- Error-signature extractors for more languages (`src/agentbox/error_signatures.py`)
-- Tests and docs
-- Issues labeled [`good first issue`](https://github.com/Agentboxx-dev/Agentboxx/labels/good%20first%20issue)
+Jump straight in on any open issue without an active PR, especially:
+
+- **Framework adapters** (lazy optional callbacks/adapters for agent SDKs — see open `integrations` issues)
+- **Rust & WASM verifier / tools** (standalone binaries under `verifiers/` — see `rust` issues)
+- **Error-signature extractors** for additional languages (`src/agentbox/error_signatures.py`)
+- **Tests, examples, and documentation fixes**
+- Anything labeled [`good first issue`](https://github.com/Agentboxx-dev/Agentboxx/labels/good%20first%20issue)
 
 ## GitHub Discussions
 
