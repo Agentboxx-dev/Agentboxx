@@ -1,0 +1,9 @@
+[package]
+name = "agentbox-verify"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+
+[dependencies]
+agentbox-verifier-core = { path = "../agentbox-verifier-core" }
+hex = "0.4"

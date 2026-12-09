@@ -1,0 +1,11 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/agentbox-verifier-core",
+    "crates/agentbox-verify",
+    "crates/agentbox-verifier-wasm",
+]
+default-members = [
+    "crates/agentbox-verifier-core",
+    "crates/agentbox-verify",
+]
