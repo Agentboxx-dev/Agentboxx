@@ -87,3 +87,25 @@ jobs:
         run: |
           python scripts/crosscheck_go.py verifiers/rust/target/release/agentbox-verify
           python scripts/crosscheck_rust.py verifiers/rust/target/release/agentbox-verify
+  fast-rust:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - name: Check and test agentboxx-fast Rust crate
+        working-directory: rust/agentbox-fast
+        run: |
+          cargo fmt --all -- --check
+          cargo clippy --all-targets -- -D warnings
+          cargo test
+      - name: Build extension and run parity + benchmark checks
+        run: |
+          pip install -e ".[dev]" maturin
+          maturin develop --manifest-path rust/agentbox-fast/Cargo.toml --release
+          pytest -q tests/test_workspace.py tests/test_redact.py tests/test_fast_parity.py
+          python scripts/benchmark_fast.py
