@@ -186,3 +186,28 @@ To check a log with the independent verifier:
 ~~~bash
 python examples/verify_standalone.py runs/example.ndjson --key-file ~/.agentbox/key
 ~~~
+
+### OpenAI Agents SDK
+
+The optional processor writes two signed metadata event types. Existing readers
+may ignore them. They do not consume command or tool step indexes.
+
+- `openai.trace` carries a hashed trace identifier and state (started or ended).
+- `openai.span` records agent invocations, handoffs, generation and response
+  metadata, and MCP tool discovery. Fields include kind, trace, span, parent,
+  state and elapsed milliseconds for finished spans. An unfinished tracked
+  span is marked interrupted on trace end or processor shutdown.
+
+Function invocations use the existing `tool.call` format. Local MCP functions
+with SDK server metadata and hosted response items of type `mcp_call` use
+`mcp:<server>`. Other functions use `openai-agents`. Calls count as steps.
+The arguments.openai object stores SHA-256 identifiers for correlation and,
+for hosted calls, the output index. The result contains the observed state.
+Hosted calls have duration 0 because no individual duration is available.
+A missing hosted status is treated as incomplete. Errors reflect SDK-reported
+status, not independent confirmation of the operation's success.
+
+The adapter omits prompts, tool inputs and outputs, trace metadata, headers,
+and raw errors. Names pass through recorder redaction. Correlation identifiers
+are hashed, not anonymized. A disabled trace or an SDK response without output
+items cannot provide the corresponding hosted calls.
