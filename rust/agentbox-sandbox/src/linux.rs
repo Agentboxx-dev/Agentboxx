@@ -64,6 +64,17 @@ fn namespaces(work: &str, root: &str) -> io::Result<()> {
             mount("", dst, c::MS_REMOUNT | c::MS_BIND | safe | c::MS_RDONLY)?;
         }
     }
+    // POSIX shells require /dev/null for background commands.
+    // Expose only this device without mounting the host /dev tree.
+    fs::create_dir("dev")?;
+    File::create_new("dev/null")?;
+    mount("/dev/null", "dev/null", c::MS_BIND)?;
+    mount(
+        "",
+        "dev/null",
+        c::MS_REMOUNT | c::MS_BIND | c::MS_RDONLY | c::MS_NOSUID | c::MS_NOEXEC,
+    )?;
+
     fs::create_dir("workspace")?;
     mount(work, "workspace", c::MS_BIND)?;
     mount(

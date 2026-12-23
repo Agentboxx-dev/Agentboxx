@@ -140,3 +140,132 @@ jobs:
             file "$binary" | grep -E 'statically linked|static-pie linked'
           done
           RUNNER=target/x86_64-unknown-linux-musl/release/agentbox-run python cross_check.py
+
+  linux-sandbox-validation:
+    name: Linux Sandbox Isolation Validation
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Install Python dependencies
+        run: python -m pip install -e ".[dev]"
+
+      - name: Report Linux kernel capabilities
+        run: |
+          uname -a
+          id
+          grep -E 'Seccomp|NoNewPrivs|CapEff' /proc/self/status
+          python - <<'PY'
+          import ctypes
+          import os
+
+          libc = ctypes.CDLL(None, use_errno=True)
+          abi = libc.syscall(444, 0, 0, 1)
+          print("Landlock ABI:", abi)
+
+          if abi < 0:
+              print("Landlock error:", os.strerror(ctypes.get_errno()))
+          elif abi < 3:
+              print("Landlock ABI 3 or newer required")
+          PY
+
+          if unshare -Urmpnif true; then
+            echo "Namespace creation supported"
+          else
+            echo "::warning::Namespace creation unavailable"
+          fi
+
+      - name: Check Rust sandbox formatting
+        working-directory: rust/agentbox-sandbox
+        run: cargo fmt --all -- --check
+
+      - name: Run Rust sandbox Clippy
+        working-directory: rust/agentbox-sandbox
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: Build sandbox helper
+        working-directory: rust/agentbox-sandbox
+        run: cargo build --locked
+
+      - name: Run Rust sandbox unit tests
+        working-directory: rust/agentbox-sandbox
+        run: cargo test --locked
+
+      - name: Run Linux isolation integration tests
+        run: |
+          python -m pytest tests/test_linux_backend.py \
+            -v -rs \
+            --junitxml=sandbox-results.xml
+
+      - name: Require all sandbox isolation tests to pass
+        if: always()
+        run: |
+          python - <<'PY'
+          import sys
+          import xml.etree.ElementTree as ET
+          from pathlib import Path
+
+          report = Path("sandbox-results.xml")
+
+          if not report.exists():
+              sys.exit("Sandbox test report is missing")
+
+          root = ET.parse(report).getroot()
+          cases = list(root.iter("testcase"))
+
+          required = {
+              "test_unavailable_never_runs_locally",
+              "test_refuse_signing_directory",
+              "test_signed_setup_result",
+              "test_network_blocked",
+              "test_workspace_only",
+              "test_timeout_tree",
+          }
+
+          executed = {case.get("name") for case in cases}
+          missing = required - executed
+          unsuccessful = []
+
+          for case in cases:
+              name = case.get("name")
+              for outcome in ("skipped", "failure", "error"):
+                  result = case.find(outcome)
+                  if result is not None:
+                      unsuccessful.append(name)
+                      print(f"{outcome.upper()}: {name}")
+                      print(result.get("message", ""))
+                      break
+              else:
+                  print(f"PASSED: {name}")
+
+          print(f"Collected: {len(cases)}")
+          print(f"Unsuccessful: {len(unsuccessful)}")
+
+          if missing:
+              print("Missing required tests:", sorted(missing))
+
+          if missing or unsuccessful:
+              sys.exit("Linux sandbox isolation validation incomplete")
+
+          print("All required Linux isolation tests passed")
+          PY
+
+      - name: Upload sandbox test report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-sandbox-validation-results
+          path: sandbox-results.xml
+          if-no-files-found: warn
