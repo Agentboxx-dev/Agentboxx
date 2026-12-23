@@ -110,3 +110,33 @@ jobs:
           pip install /tmp/dist-fast/*.whl
           pytest -q tests/test_workspace.py tests/test_redact.py tests/test_fast_parity.py
           python scripts/benchmark_fast.py
+  agentbox-run:
+    needs: [lint, test]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.24.x"
+          cache: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+          targets: x86_64-unknown-linux-musl,aarch64-unknown-linux-musl
+      - run: pip install -e ".[dev]"
+      - name: Test runner and verify static binaries
+        working-directory: rust/agentbox-run
+        run: |
+          cargo fmt --all -- --check
+          cargo clippy --all-targets -- -D warnings
+          cargo test
+          export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld
+          cargo build --release --locked --target x86_64-unknown-linux-musl --target aarch64-unknown-linux-musl
+          for arch in x86_64 aarch64; do
+            binary="target/$arch-unknown-linux-musl/release/agentbox-run"
+            file "$binary" | grep -E 'statically linked|static-pie linked'
+          done
+          RUNNER=target/x86_64-unknown-linux-musl/release/agentbox-run python cross_check.py
