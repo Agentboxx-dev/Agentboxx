@@ -17,10 +17,13 @@ from .redact import Redactor, merge_counts
 from .semantic_detector import SemanticDriftConfig, SemanticDriftDetector
 from .signer import ChainWriter, load_or_create_key, load_ed25519_private_key
 from .toolcall import MAX_PAYLOAD_BYTES, as_text, cap_payload, serialize, to_jsonable
+from .linux_backend import LocalLinuxSandbox
 from .workspace import workspace_hash
 
 
 def _crash_kind(sbx: dict):
+    if sbx.get("linux_stop"):
+        return sbx["linux_stop"]
     if sbx.get("oom_events", 0) > 0 or sbx.get("oom_killed"):
         return "oom_kill"
     if sbx.get("running") is False:
@@ -106,6 +109,10 @@ class Recorder:
         self.policy = policy
         self.approver = approver or (getattr(policy, "approver", None) if isinstance(getattr(policy, "approver", None), ApprovalHandler) else None)
         self.log_path = Path(log_dir) / f"{session_id}.ndjson"
+        if isinstance(sandbox, LocalLinuxSandbox):
+            sandbox.protect(self.log_path, key_path or Path.home() / ".agentbox/key",
+                            ed25519_key_path or os.getenv("AGENTBOX_ED25519_KEY")
+                            or Path.home() / ".agentbox/ed25519.key")
         self.ed25519_key = load_ed25519_private_key(ed25519_key_path)
         self.require_receipt = bool(require_receipt)
         if self.require_receipt and self.ed25519_key is None:
