@@ -167,6 +167,49 @@ rec.record_tool_call(
 
 A tool call is a step: it shares `step_index` with commands, counts toward a contract's `max_steps`, and feeds the loop detectors. Secrets in `arguments` and `result` are removed before anything is signed (including values under keys such as `password` or `api_key`). Anything larger than 64 KB is cut to its head and tail, with its size and a SHA-256 of the whole redacted value kept. Tool calls appear in `agentbox report` (text, JSON and HTML), in `agentbox replay`, and `agentbox verify` prints how many a verified log holds. Details: [docs/log-format.md](docs/log-format.md#tool-calls).
 
+### OpenAI Agents SDK integration
+
+Install with `pip install "agentboxx[openai-agents]"`. The example below runs
+offline in a dedicated process. It replaces the SDK's process-wide processor
+list for the duration of the example so the default exporter receives no spans.
+
+~~~python
+from agents.tracing import (
+    agent_span, function_span, get_trace_processors, handoff_span,
+    set_trace_processors, trace,
+)
+from agentbox import Recorder
+from agentbox.integrations.openai_agents import create_processor
+
+previous = list(get_trace_processors())
+with Recorder("agents-demo") as recorder:
+    processor = create_processor(recorder)
+    set_trace_processors([processor])
+    try:
+        with trace("offline demo"), agent_span("triage"):
+            with function_span("lookup"):
+                pass
+            with handoff_span("triage", "support"):
+                pass
+    finally:
+        set_trace_processors(previous)
+        processor.shutdown()
+~~~
+
+Run `agentbox verify runs/agents-demo.ndjson` to verify the session. For a
+real application, replace the demo spans with your usual `Runner.run_sync(...)`
+or awaited `Runner.run(...)`. Keep SDK tracing enabled. Install processors
+before starting runs and wait for all callbacks before shutdown. For shared
+services, register once at startup. Using `add_trace_processor` keeps existing
+exporters active, including their own data collection policies.
+
+One processor serializes callbacks into a dedicated recorder. Recording is
+synchronous. The caller closes the recorder after processor shutdown.
+Use non-sensitive names for agents, servers, tools and models. Only metadata
+available on SDK spans is captured. See [event fields](docs/log-format.md#openai-agents-sdk).
+Run `python -m pytest -q tests/test_openai_agents.py` with the dev and
+openai-agents extras installed. No API key is required for those tests.
+
 ### LangChain & LangGraph integration
 
 Agentboxx records LangChain tool executions into its cryptographic flight recorder:
