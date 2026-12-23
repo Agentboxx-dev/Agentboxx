@@ -1,3 +1,4 @@
+from .linux_backend import LocalLinuxSandbox
 from .docker_backend import DockerNotAvailable, DockerSandbox, docker_available
 from .gvisor_backend import (
     GVisorNotAvailable,
@@ -35,6 +36,7 @@ __all__ = [
     "LoopConfig",
     "LoopDetector",
     "DockerSandbox",
+    "LocalLinuxSandbox",
     "GVisorSandbox",
     "MicroVMSandbox",
     "gvisor_available",
