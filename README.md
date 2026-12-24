@@ -39,7 +39,7 @@ Already using LangSmith, Langfuse or a cloud sandbox such as E2B? See [how agent
 ## Architecture
 
 <p align="center">
-  <img src="docs/architecture.svg" alt="agentbox architecture: model, Docker sandbox, recorder, signed log, and loop detector feeding hints back to the model" width="900">
+  <img src="docs/architecture.svg" alt="Agentboxx architecture showing the Python Recorder and standalone Rust CLI, execution backends, optional egress filtering, signed evidence, and independent verification" width="900">
 </p>
 
 | Module | Role |

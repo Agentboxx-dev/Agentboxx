@@ -1,46 +1,170 @@
 # Architecture
 
-agentbox is a small trusted core that everything else plugs into. The on-disk log is the product: a third party should be able to verify it from a written spec, without using agentbox's code.
+Agentboxx is a tamper-evident flight recorder for AI agents.
+It records execution evidence that can be independently verified
+without requiring the original agent or model provider.
 
-Legend: **built** exists on `main`, **planned** is a goal, not a feature.
+![Agentboxx system architecture](architecture.svg)
 
-## Design rules
+## Design principles
 
-1. **The log format is the real API.** Verification must not depend on our implementation.
-2. **A small core, everything else a plugin.** The core uses only the standard library and has no model, cloud or framework dependency.
-3. **Three trust zones.** The host is trusted, the sandbox is untrusted, and the model provider is outside our control and sees only redacted data.
-4. **Honest claims.** Every capability documents its limits.
+1. **Stable evidence format.** Independent implementations can verify
+   recorded sessions using the documented log format.
+2. **Small Python core.** The core uses the Python standard library
+   and cryptography. Framework integrations and Rust components are optional.
+3. **Explicit isolation.** Execution backends provide different security
+   guarantees. Local execution provides no kernel-level isolation.
+4. **Independent verification.** Evidence can be checked outside the
+   recording environment.
+5. **Honest security claims.** Every capability documents its limitations.
 
-## Trust zones
+## Execution paths
 
-| Zone | Trusted? | Holds |
+### Python Recorder
+
+Applications can record agent activity through the Python API,
+CLI, or optional framework integrations.
+
+The Recorder supports execution policies, task contracts, secret
+redaction, bounded output capture, workspace hashing, loop detection
+and signed event recording.
+
+Optional integrations include:
+
+- LangChain callbacks
+- OpenAI Agents SDK tracing
+
+Framework callbacks record observed activity. They do not automatically
+sandbox or intercept every action performed by a framework.
+
+### Standalone Rust runner
+
+The `agentbox-run` binary wraps executable commands without requiring
+a Python runtime.
+
+It supports:
+
+- Bounded stdout and stderr capture
+- Process-group timeout handling
+- Secret redaction
+- Workspace hashing
+- Signed NDJSON logs and HMAC manifests
+- Optional Ed25519 receipts
+- Optional HTTP/CONNECT egress allow-list proxy
+
+The runner executes commands locally. Its optional proxy controls
+traffic routed through the proxy. Direct connections can bypass it.
+
+See [agentbox-run](../rust/agentbox-run/README.md).
+
+## Trust boundaries
+
+| Component | Trust assumption | Responsibility |
 |---|---|---|
-| Host | Yes | Signing key, logs, recorder, detectors |
-| Sandbox | No | The agent's commands and workspace |
-| Model provider | Outside our control | Redacted observations |
+| Recorder host | Trusted | Signing keys, evidence storage and execution controls |
+| Local executor | Shares host permissions | Development and trusted commands |
+| Isolated workload | Untrusted | Commands and workspace operations |
+| Model provider | External | Processes data supplied by the application |
+| Independent verifier | Separate verification environment | Checks evidence integrity and signatures |
 
+Signing keys should remain outside untrusted workspaces.
+Local execution requires particular care because processes may
+share the permissions of the recording user.
 
-### Dual-signing architecture
+## Execution backends
 
-Agentbox uses a two-tier cryptographic model for tamper evidence:
+| Backend | Isolation | Requirements |
+|---|---|---|
+| Local executor | No kernel-level sandbox | Supported host environment |
+| DockerSandbox | Container isolation | Docker |
+| GVisorSandbox | Container with user-space kernel isolation | Docker and runsc |
+| LocalLinuxSandbox | Namespaces, Landlock, seccomp and resource limits | Supported Linux host and Rust helper |
 
-1. **Symmetric HMAC-SHA256 (Per-Record Streaming)**:
-   Every record appended during execution is chained and signed with a symmetric secret key (`~/.agentbox/key`). This ensures ultra-fast, zero-overhead stream signing and internal verification.
-2. **Asymmetric Ed25519 (Third-Party Run Receipts)**:
-   When a session closes, `Recorder.close()` issues an Ed25519 run receipt (`<session>.receipt.json`) containing the final hash, record count, session timestamps, and public key ID.
-   External auditors, customers, and regulators holding **only the public key** (`~/.agentbox/ed25519.pub`) can verify that the run was executed and finalized by the keyholder without holding the private signing secret.
+The experimental Linux sandbox operates without a container daemon.
+It uses user, mount, PID and network namespaces, filesystem
+restrictions and syscall filtering.
+
+Explicitly selecting the Linux sandbox fails closed when required
+isolation is unavailable.
+
+The Linux sandbox shares the host kernel and has not undergone
+an independent security audit.
+
+See [Sandboxing](sandboxing.md) and
+[Network egress](network-egress.md).
+
+## Signed evidence
+
+Agentboxx uses two complementary signing mechanisms.
+
+### HMAC-SHA256
+
+Recorded events form a SHA-256 hash chain and are authenticated
+using HMAC-SHA256. A signed closing manifest accompanies completed
+sessions.
+
+HMAC verification requires access to the shared secret.
+
+### Ed25519 receipts
+
+When an Ed25519 signing key is configured, a completed session
+can produce a signed receipt for independent public-key verification.
+
+Receipts allow third parties to check recorded evidence without
+receiving the HMAC secret.
+
+A valid signature establishes evidence integrity and authenticity
+under the relevant key. It does not establish that every recorded
+action was safe or that an untrusted host reported events honestly.
+
+| Artifact | Purpose |
+|---|---|
+| `.ndjson` | Hash-chained event records |
+| `.manifest.json` | Authenticated session manifest |
+| `.receipt.json` | Optional Ed25519 receipt |
+| Evidence bundle | Portable evidence for offline auditing |
+
+See [Log format](log-format.md),
+[Event schema](schema.json),
+[Manifest schema](manifest.schema.json) and
+[Verification](verification.md).
 
 ## Components
 
-| # | Component | Built | Planned |
-|---|---|---|---|
-| 1 | Task contract | step / duration / deadline budgets, safe file assertions, sandboxed eval commands, test integrity hashing | policy DSL, dynamic capabilities |
-| 2 | Recorder core | redaction, fingerprints, error signatures, output cap, process-tree kill, per-run budgets | drift detector, intervention ladder |
-| 3 | Analysis | repeat, error, no-progress and cycle detectors, hint feedback | advanced anomaly detection, plugin interface |
-| 4 | Evidence layer | hash chain, HMAC signatures, signed closing manifest, Ed25519 run receipts, evidence bundles (`agentbox bundle`), JSON Schema, `verify` | remote transparency log integration |
-| 5 | Sandbox backends | local (dev-only), Docker (no network / egress proxy, read-only rootfs, non-root user, limits, ephemeral eval) | gVisor, bubblewrap |
-| 6 | Exporters and verifier | `report`, `list`, `verify`, `demo`, `bundle`, standalone verifier | JSON export, HTML replay, OpenTelemetry |
-| 7 | Adapters | scripted model, Anthropic adapter (unvalidated) | OpenAI, local LLMs, `agentbox run -- <command>` |
+| Component | Responsibility |
+|---|---|
+| Recorder | Session lifecycle and event recording |
+| Task contracts | Execution budgets and assertions |
+| Policy and approval | Execution decisions and human approval |
+| Detectors | Repetition, errors, cycles and lack of progress |
+| Execution backends | Local and isolated command execution |
+| Egress proxy | Host allow-list filtering and connection events |
+| Evidence layer | Hash chains, HMAC manifests and optional receipts |
+| Integrations | LangChain and OpenAI Agents SDK recording |
+| Reporting | Inspection, reports, replay and evidence bundles |
+
+## Rust components
+
+| Component | Purpose |
+|---|---|
+| [agentbox-fast](../rust/agentbox-fast/) | Optional workspace hashing and redaction acceleration |
+| [agentbox-run](../rust/agentbox-run/) | Standalone command recording |
+| [agentbox-sandbox](../rust/agentbox-sandbox/) | Experimental daemonless Linux isolation |
+
+The Python package does not require a Rust toolchain for its
+standard installation.
+
+## Independent verification
+
+Agentboxx provides multiple verification implementations:
+
+- Python CLI through `agentbox verify`
+- [Standalone Python verifier](../examples/verify_standalone.py)
+- [Go verifier](../verifiers/go/)
+- [Rust and WebAssembly verifiers](../verifiers/rust/)
+
+The documented evidence format enables verification independently
+of the original recording process.
 
 ## Plugin interfaces (planned)
 
