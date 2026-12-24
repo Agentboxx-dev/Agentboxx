@@ -71,4 +71,4 @@ __all__ = [
     "assert_file_hash",
     "assert_command",
 ]
-__version__ = "0.4.2"
+__version__ = "0.5.0"
