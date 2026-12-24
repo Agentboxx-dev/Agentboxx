@@ -7,6 +7,53 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-24
+
+### Added
+
+- **Optional Rust acceleration** ([#123](https://github.com/Agentboxx-dev/Agentboxx/pull/123))
+  - Native acceleration for workspace hashing and secret redaction.
+  - Python implementations remain available without Rust installation.
+
+- **Standalone Rust CLI** ([#124](https://github.com/Agentboxx-dev/Agentboxx/pull/124))
+  - Record executable commands through `agentbox-run` without a Python runtime.
+  - Bounded stdout and stderr capture, process-group timeouts, redaction and workspace hashing.
+  - Hash-chained NDJSON logs, HMAC manifests and optional Ed25519 receipts.
+  - Optional asynchronous HTTP/CONNECT egress allow-list proxy.
+  - Static Linux builds for x86_64 and ARM64.
+
+- **Experimental daemonless Linux sandbox** ([#125](https://github.com/Agentboxx-dev/Agentboxx/pull/125))
+  - Optional `LocalLinuxSandbox` backend.
+  - User, mount, PID and network namespaces.
+  - Landlock filesystem restrictions, seccomp filtering and resource limits.
+  - Structured failure reporting and timeout cleanup.
+  - Existing local and Docker execution options remain available.
+
+- **OpenAI Agents SDK integration** ([#128](https://github.com/Agentboxx-dev/Agentboxx/pull/128))
+  - Optional tracing processor for recording agent activity.
+  - Support for traces, agent spans, tool calls, handoffs and MCP activity.
+  - Install through `pip install "agentboxx[openai-agents]"`.
+  - The OpenAI Agents SDK remains an optional dependency.
+
+### Testing
+
+- Added dedicated Linux sandbox isolation validation in CI ([#127](https://github.com/Agentboxx-dev/Agentboxx/pull/127)).
+- Added cross-language verification checks for Rust runner evidence.
+- Added offline integration tests for OpenAI Agents SDK recording.
+
+### Documentation
+
+- Updated the system architecture diagram.
+- Documented Python and standalone Rust execution paths.
+- Clarified sandbox trust boundaries and independent verification.
+
+### Security and compatibility
+
+- Standard Python installation does not require a Rust toolchain.
+- The standalone Rust runner executes commands locally and does not provide sandbox isolation.
+- The optional egress proxy cannot prevent direct connections that bypass it.
+- The experimental Linux sandbox requires supported kernel capabilities and has not undergone an independent security audit.
+
 ## [0.4.2] - 2026-12-09
 
 ### Correction
