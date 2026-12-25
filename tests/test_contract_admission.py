@@ -10,8 +10,9 @@ import pytest
 
 from agentbox import (
     CallbackApprover, CommandRule, PolicyAction, Recorder, RecorderClosedError,
-    SecurityPolicy, TaskContract,
+    SecurityPolicy, TaskContract, assert_file_exists,
 )
+from agentbox.agent import run_agent
 from agentbox.executor import build_observation
 from agentbox.signer import (
     generate_ed25519_keypair, manifest_path, receipt_path, verify_log, verify_receipt,
@@ -201,3 +202,68 @@ def test_policy_block_consumes_one_step(tmp_path):
     assert rec.run("echo first")["observation"]["error_class"] == "PolicyViolation"
     assert rec.run("echo next")["observation"]["error_class"] == "ContractBudgetExceeded"
     assert signed_stop(rec, "max_steps", 1, 2) == ["policy.blocked"]
+
+
+def test_driver_stops_at_first_refusal_and_preserves_evidence(tmp_path):
+    backend = Mock()
+    backend.describe.return_value = {"backend": "test"}
+    rec = recorder(tmp_path, contract={"max_steps": 1}, sandbox=backend)
+    backend.run.return_value = build_observation(
+        "echo example", 0, Capture(), Capture(), False, False, rec.workspace, 1
+    )
+    model = Mock()
+    model.next_action.return_value = {"command": "echo example"}
+    result = run_agent("goal", model, rec, max_steps=3, verbose=False)
+    assert result == {"reason": "contract_budget_exceeded:max_steps", "final": None}
+    assert model.next_action.call_count == 2
+    backend.run.assert_called_once()
+    backend.stop.assert_called_once()
+    paths = [rec.log_path, manifest_path(rec.log_path), receipt_path(rec.log_path)]
+    before = [path.read_bytes() for path in paths]
+    with pytest.raises(RecorderClosedError):
+        rec.record_tool_call(tool_name="late", tool_source="test")
+    assert signed_stop(rec, "max_steps", 1, 2) == ["step"]
+    assert [path.read_bytes() for path in paths] == before
+
+
+def test_refusal_retains_assertion_and_test_integrity_failures(tmp_path):
+    workspace = tmp_path / "work"
+    workspace.mkdir()
+    fixture = workspace / "fixture.txt"
+    fixture.write_text("original")
+    contract = TaskContract(
+        max_steps=0, test_files=["fixture.txt"], assertions=[assert_file_exists("missing.txt")]
+    )
+    rec = recorder(tmp_path, contract=contract)
+    fixture.write_text("changed")
+    assert rec.run("echo example")["blocked"]
+    assert signed_stop(rec, "max_steps", 0, 1) == []
+    verdict = rec.contract_verdict
+    assert verdict.test_tampering
+    assert "Security violation" in verdict.summary
+    assert [item.kind for item in verdict.assertions] == ["file_exists", "test_integrity"]
+    assert all(not item.passed for item in verdict.assertions)
+
+
+def test_expiry_after_policy_write_is_checked_at_dispatch(tmp_path, monkeypatch):
+    clock = Mock(return_value=10.0)
+    monkeypatch.setattr("agentbox.recorder.time", SimpleNamespace(monotonic=clock))
+    dispatch = Mock(side_effect=AssertionError("unexpected dispatch"))
+    monkeypatch.setattr("agentbox.recorder.run_command", dispatch)
+    policy = SecurityPolicy(rules=[CommandRule(PolicyAction.REQUIRE_APPROVAL, prefix="echo")])
+    rec = recorder(tmp_path, contract=TaskContract(deadline_s=1), policy=policy,
+                   approver=CallbackApprover(lambda request: True))
+    append = rec.writer.append
+
+    def write(kind, data):
+        result = append(kind, data)
+        if kind == "policy.approved":
+            clock.return_value += 1
+        return result
+
+    monkeypatch.setattr(rec.writer, "append", write)
+    assert rec.run("echo example")["blocked"]
+    dispatch.assert_not_called()
+    assert signed_stop(rec, "deadline_s", 0, 1) == [
+        "approval.requested", "approval.decision", "policy.approved",
+    ]
