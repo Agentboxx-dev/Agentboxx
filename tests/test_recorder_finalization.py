@@ -127,3 +127,54 @@ def test_successful_close_stops_once_after_signing(tmp_path, monkeypatch):
     rec.sandbox.stop.assert_called_once_with()
     unregister.assert_called_once_with(rec._atexit_cleanup)
     assert events(rec)[-1]["data"]["reason"] == "first"
+
+
+def test_stop_failure_releases_exit_registration_and_preserves_evidence(tmp_path, monkeypatch):
+    rec = session(tmp_path)
+    unregister = Mock(wraps=atexit.unregister)
+    monkeypatch.setattr(atexit, "unregister", unregister)
+    rec.sandbox.stop.side_effect = RuntimeError("stop unavailable")
+    with pytest.raises(RuntimeError, match="stop unavailable"):
+        rec.close("done")
+    assert_terminal(rec)
+    unregister.assert_called_once_with(rec._atexit_cleanup)
+    assert verify_log(rec.log_path, key(rec)) == ([], [])
+    assert verify_receipt(rec.log_path, receipt_path(rec.log_path), tmp_path / "public")[0] == []
+    with pytest.raises(RuntimeError, match="sandbox.stop"):
+        rec.close()
+
+
+def test_multiple_failures_preserve_first_error_and_report_stages(tmp_path, monkeypatch):
+    rec = session(tmp_path)
+    primary = OSError("storage unavailable")
+    monkeypatch.setattr(rec.writer, "write_manifest", Mock(side_effect=primary))
+    rec.sandbox.stop.side_effect = ValueError("private backend detail")
+    original = atexit.unregister
+
+    def unregister(callback):
+        original(callback)
+        raise RuntimeError("private registration detail")
+
+    monkeypatch.setattr(atexit, "unregister", unregister)
+    with pytest.raises(OSError) as caught:
+        rec.close()
+    assert caught.value is primary
+    assert_terminal(rec)
+    with pytest.raises(RuntimeError) as repeated:
+        rec.close()
+    assert "manifest, sandbox.stop, atexit.unregister" in str(repeated.value)
+    assert "private" not in str(repeated.value)
+    assert "private" not in rec.log_path.read_text(encoding="utf-8")
+
+
+def test_body_exception_survives_cleanup_failure(tmp_path):
+    rec = session(tmp_path)
+    rec.sandbox.stop.side_effect = RuntimeError("stop unavailable")
+    body_error = ValueError("application error")
+    with pytest.raises(ValueError) as caught:
+        with rec:
+            raise body_error
+    assert caught.value is body_error
+    assert_terminal(rec)
+    assert events(rec)[-1]["data"]["reason"] == "exception:ValueError"
+    assert verify_log(rec.log_path, key(rec)) == ([], [])
