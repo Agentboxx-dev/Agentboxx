@@ -8,7 +8,10 @@ from unittest.mock import Mock
 import jsonschema
 import pytest
 
-from agentbox import Recorder, RecorderClosedError, TaskContract
+from agentbox import (
+    CallbackApprover, CommandRule, PolicyAction, Recorder, RecorderClosedError,
+    SecurityPolicy, TaskContract,
+)
 from agentbox.executor import build_observation
 from agentbox.signer import (
     generate_ed25519_keypair, manifest_path, receipt_path, verify_log, verify_receipt,
@@ -155,3 +158,46 @@ def test_completion_at_step_and_duration_limit_can_pass(tmp_path):
     rec.close("finished")
     assert rec.contract_verdict.passed
     assert rec.contract_verdict.budget_exceeded is None
+
+
+def test_no_policy_or_approval_for_ineligible_command(tmp_path, monkeypatch):
+    policy = SecurityPolicy(rules=[CommandRule(PolicyAction.REQUIRE_APPROVAL, prefix="echo")])
+    decide = Mock(return_value=True)
+    rec = recorder(tmp_path, contract=TaskContract(max_steps=1),
+                   policy=policy, approver=CallbackApprover(decide))
+    rec.record_tool_call(tool_name="first", tool_source="test")
+    evaluate = Mock(wraps=policy.evaluate)
+    monkeypatch.setattr(policy, "evaluate", evaluate)
+    assert rec.run("echo example")["blocked"]
+    evaluate.assert_not_called()
+    decide.assert_not_called()
+    assert signed_stop(rec, "max_steps", 1, 2) == ["tool.call"]
+
+
+def test_deadline_expires_during_approval(tmp_path, monkeypatch):
+    clock = Mock(return_value=10.0)
+    monkeypatch.setattr("agentbox.recorder.time", SimpleNamespace(monotonic=clock))
+    dispatch = Mock(side_effect=AssertionError("unexpected dispatch"))
+    monkeypatch.setattr("agentbox.recorder.run_command", dispatch)
+
+    def approve(request):
+        clock.return_value += 2
+        return True
+
+    policy = SecurityPolicy(rules=[CommandRule(PolicyAction.REQUIRE_APPROVAL, prefix="echo")])
+    rec = recorder(tmp_path, contract=TaskContract(deadline_s=1),
+                   policy=policy, approver=CallbackApprover(approve))
+    result = rec.run("echo example")
+    assert result["blocked"] and "policy" not in result
+    dispatch.assert_not_called()
+    assert signed_stop(rec, "deadline_s", 0, 2) == ["approval.requested", "approval.decision"]
+    decision = json.loads(rec.log_path.read_bytes().splitlines()[2])["event"]
+    assert decision["data"]["approved"] is True
+
+
+def test_policy_block_consumes_one_step(tmp_path):
+    policy = SecurityPolicy(rules=[CommandRule(PolicyAction.DENY, prefix="echo")])
+    rec = recorder(tmp_path, contract=TaskContract(max_steps=1), policy=policy)
+    assert rec.run("echo first")["observation"]["error_class"] == "PolicyViolation"
+    assert rec.run("echo next")["observation"]["error_class"] == "ContractBudgetExceeded"
+    assert signed_stop(rec, "max_steps", 1, 2) == ["policy.blocked"]

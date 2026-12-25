@@ -493,11 +493,13 @@ class Recorder:
 
         return extra_counts
 
-    def _enforce_contract_budgets(self, *, before_dispatch=False) -> dict[str, Any] | None:
+    def _enforce_contract_budgets(self, *, before_dispatch: bool = False) -> dict[str, Any] | None:
         if self.contract is None:
             return None
         with self._condition:
-            if self.closed:
+            if before_dispatch:
+                self._require_open()
+            elif self.closed:
                 return None
             violation = self.contract.check_budgets(
                 self.step_index,
@@ -560,6 +562,11 @@ class Recorder:
             dict[str, Any]: Contains 'observation', 'signals', and optional 'sandbox' metrics.
         """
         if self.policy is not None:
+            # Do not prompt an operator or consume a policy step for a command
+            # that is already outside the contract.
+            violation = self._enforce_contract_budgets(before_dispatch=True)
+            if violation:
+                return self._budget_refusal(command, violation)
             blocked = self._apply_policy(
                 command, thought, tool=tool, parent_step=parent_step, usage=usage
             )
@@ -745,6 +752,11 @@ class Recorder:
         )
 
         if approval == "approved":
+            # Keep the actual approval decision even if the wait used up the
+            # deadline. Only authorize execution while the contract permits it.
+            violation = self._enforce_contract_budgets(before_dispatch=True)
+            if violation:
+                return self._budget_refusal(command, violation)
             self.writer.append("policy.approved", event)
             return None
 
