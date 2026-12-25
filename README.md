@@ -158,6 +158,13 @@ further work. The LangChain and OpenAI Agents adapters ignore late callbacks.
 When the recorder closes automatically, `run_agent` returns its stop reason
 and `final=None`.
 
+If `close()` raises, preserve the log and any manifest or receipt already
+written. The recorder attempts to stop its sandbox and unregister its exit
+callback even if writing evidence fails. A failure in `sandbox.stop` requires
+checking the backend for remaining resources. A second `close()` reports the
+failed stages without repeating writes or cleanup. Start a new session for
+new work.
+
 `agentbox.agent.run_agent` wraps this in a ReAct-style loop. `ScriptedModel` needs no API key. `GeminiModel` connects to Google Gemini via standard-library REST (needs `GEMINI_API_KEY`, validated end-to-end). `AnthropicModel` is an optional adapter (`pip install anthropic`, set `ANTHROPIC_API_KEY`).
 
 ### Record tool calls (MCP and other agent frameworks)
