@@ -55,6 +55,15 @@ class RecorderClosedError(RuntimeError):
     """The session has stopped accepting actions."""
 
 
+def _note_close_failure(error: BaseException, stages: tuple[str, ...]) -> None:
+    """Keep the primary exception and report only stage names for later failures."""
+    message = "Recorder finalization failed during " + ", ".join(stages)
+    if hasattr(error, "add_note"):
+        error.add_note(message)
+    elif error.__cause__ is None:  # Python 3.10
+        error.__cause__ = RuntimeError(message)
+
+
 def _recording(method):
     """Serialize operations without holding a mutex through user code or I/O."""
     @wraps(method)
@@ -158,7 +167,7 @@ class Recorder:
         self._condition = Condition()
         self._owner: int | None = None
         self._close_reason: str | None = None
-        self._close_failed = False
+        self._close_failures: tuple[str, ...] = ()
         self._callbacks = WeakKeyDictionary()
         self._deferred_signals = []
 
@@ -861,10 +870,15 @@ class Recorder:
         return self
 
     def __exit__(self, exc_type, exc_val, exc_tb):
-        if exc_type is not None:
-            self.close(reason=f"exception:{exc_type.__name__}")
-        else:
+        if exc_type is None:
             self.close(reason="done")
+        else:
+            try:
+                self.close(reason=f"exception:{exc_type.__name__}")
+            except Exception:
+                if not self._close_failures:
+                    raise
+                _note_close_failure(exc_val, self._close_failures)
         return False
 
     def close(self, reason: str = "done") -> None:
@@ -885,8 +899,9 @@ class Recorder:
                 return
             if not first or self._owner is not None:
                 self._condition.wait_for(lambda: self._owner is None)
-                if self._close_failed:
-                    raise RuntimeError("Recorder finalization failed")
+                if self._close_failures:
+                    stages = ", ".join(self._close_failures)
+                    raise RuntimeError(f"Recorder finalization failed during {stages}")
                 return
             self._owner = get_ident()
         self._finish_operation()
@@ -898,10 +913,7 @@ class Recorder:
                 self._condition.notify_all()
                 return
         try:
-            self._seal(self.close_reason)
-        except BaseException:
-            self._close_failed = True
-            raise
+            self._finalize()
         finally:
             with self._condition:
                 self._owner = None
@@ -910,59 +922,85 @@ class Recorder:
             for forward in pending:
                 forward()
 
-    def _seal(self, reason: str) -> None:
-        if hasattr(self, "_atexit_cleanup"):
+    def _finalize(self) -> None:
+        # Only the close owner reaches here. Contract assertions may still need
+        # the sandbox, so release it after the last attempt to seal the log.
+        failures: list[tuple[str, BaseException]] = []
+        stage = "contract evaluation"
+        try:
+            if self.contract:
+                try:
+                    self._evaluate_contract()
+                except Exception as error:
+                    # No verdict write has started. Record the failed evaluation
+                    # without exposing exception text or fabricating results.
+                    failures.append((stage, error))
+                    self.contract_verdict = ContractVerdict(
+                        passed=False,
+                        summary="Contract evaluation failed",
+                        budget_exceeded=self._budget_exceeded,
+                    )
+                stage = "contract.verdict"
+                self.writer.append("contract.verdict", self.contract_verdict.to_dict())
+            stage = "session.end"
+            self._write_end()
+            stage = "manifest"
+            self.writer.write_manifest()
+            stage = "receipt"
+            self._finish_receipt()
+        except BaseException as error:
+            # An append can fail after writing bytes. Never resume this sequence.
+            failures.append((stage, error))
+        finally:
+            try:
+                if self.sandbox is not None:
+                    self.sandbox.stop()
+            except BaseException as error:
+                failures.append(("sandbox.stop", error))
             try:
                 atexit.unregister(self._atexit_cleanup)
-            except Exception:
-                pass
+            except BaseException as error:
+                failures.append(("atexit.unregister", error))
 
-        if self.contract:
-            elapsed_wall_s = time.monotonic() - self.start_wall_clock
-            cumulative_duration_s = self.cumulative_duration_ms / 1000.0
+        if failures:
+            # Retain no exceptions or tracebacks on the recorder.
+            self._close_failures = tuple(name for name, _ in failures)
+            primary = failures[0][1]
+            if len(failures) > 1:
+                _note_close_failure(primary, self._close_failures[1:])
+            raise primary
 
-            self.contract_verdict = self.contract.evaluate(
-                workspace=self.workspace,
-                steps=self.step_index,
-                cumulative_duration_s=cumulative_duration_s,
-                elapsed_wall_clock_s=elapsed_wall_s,
-                sandbox=self.sandbox,
-                budget_exceeded=self._budget_exceeded,
-            )
+    def _evaluate_contract(self) -> None:
+        self.contract_verdict = self.contract.evaluate(
+            workspace=self.workspace,
+            steps=self.step_index,
+            cumulative_duration_s=self.cumulative_duration_ms / 1000.0,
+            elapsed_wall_clock_s=time.monotonic() - self.start_wall_clock,
+            sandbox=self.sandbox,
+            budget_exceeded=self._budget_exceeded,
+        )
 
-            self.writer.append(
-                "contract.verdict",
-                self.contract_verdict.to_dict(),
-            )
-
-        end_data: dict[str, Any] = {"reason": reason, "steps": self.step_index}
+    def _write_end(self) -> None:
+        end_data: dict[str, Any] = {"reason": self.close_reason, "steps": self.step_index}
         if not self.ed25519_key:
             end_data["receipt_created"] = False
             end_data["receipt_skipped_reason"] = "no_ed25519_key"
 
         self.writer.append("session.end", end_data)
 
-        self.writer.write_manifest()
-
-        receipt_error: RuntimeError | None = None
+    def _finish_receipt(self) -> None:
         if self.ed25519_key:
-            self.writer.write_receipt(session_id=self.session_id)
+            if self.writer.write_receipt(session_id=self.session_id) is None:
+                raise RuntimeError("Recorder did not create the configured receipt")
+        elif self.require_receipt:
+            raise RuntimeError(
+                "agentbox: require_receipt=True, but no Ed25519 key is available; "
+                "cannot create receipt. Run 'agentbox keygen' or pass ed25519_key_path."
+            )
         else:
-            if self.require_receipt:
-                receipt_error = RuntimeError(
-                    "agentbox: require_receipt=True, but no Ed25519 key is available; "
-                    "cannot create receipt. Run 'agentbox keygen' or pass ed25519_key_path."
-                )
-            else:
-                warnings.warn(
-                    "agentbox: no Ed25519 key found, receipt not created. "
-                    "Run 'agentbox keygen' to enable third-party verification.",
-                    UserWarning,
-                    stacklevel=2,
-                )
-
-        if self.sandbox:
-            self.sandbox.stop()
-
-        if receipt_error is not None:
-            raise receipt_error
+            warnings.warn(
+                "agentbox: no Ed25519 key found, receipt not created. "
+                "Run 'agentbox keygen' to enable third-party verification.",
+                UserWarning,
+                stacklevel=2,
+            )

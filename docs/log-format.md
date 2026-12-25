@@ -94,6 +94,24 @@ rec.record_tool_call(tool_name="search_issues", tool_source="mcp:github",
 
 ## The closing manifest
 
+### If finalization fails
+
+The recorder evaluates the contract while the sandbox is available. If
+evaluation raises an exception and the writer is healthy, the recorder
+signs a failed verdict with an empty assertion list, retains any triggering
+budget decision and writes the original stop reason. The caller still
+receives the evaluation error. A valid signature can authenticate a failed
+task.
+
+A write failure stops the sequence. Preserve the files as written and
+check the log, manifest and any required receipt independently. A failed
+append may already have written bytes. Repeating `close()` reports the
+failure without retrying an append, generating a replacement manifest or
+rerunning assertions. An existing `session.end` remains terminal even when
+a later sidecar write failed.
+
+### Manifest contents
+
 ~~~json
 {
   "payload": { "log": "example.ndjson", "records": 3, "final_hash": "64 hex characters" },
