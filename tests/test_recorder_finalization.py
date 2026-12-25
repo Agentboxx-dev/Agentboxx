@@ -1,15 +1,23 @@
 """Fault injection for the recorder's single finalization owner."""
 
 import atexit
+from concurrent.futures import ThreadPoolExecutor
 import json
 from pathlib import Path
+from threading import Event
+from types import SimpleNamespace
 from unittest.mock import Mock
 import warnings
 
 import jsonschema
 import pytest
 
-from agentbox import Recorder, RecorderClosedError, TaskContract
+from agentbox import (
+    CallbackApprover, CommandRule, PolicyAction, Recorder, RecorderClosedError,
+    SecurityPolicy, TaskContract,
+)
+from agentbox.agent import run_agent
+from agentbox.integrations.openai_agents import _Callbacks
 from agentbox.signer import (
     generate_ed25519_keypair, manifest_path, receipt_path, verify_file, verify_log,
     verify_receipt,
@@ -246,3 +254,71 @@ def test_missing_required_receipt_cannot_report_success(tmp_path):
     assert_terminal(rec)
     assert not receipt_path(rec.log_path).exists()
     assert verify_log(rec.log_path, key(rec)) == ([], [])
+
+
+def test_concurrent_close_observes_failure_after_cleanup(tmp_path, monkeypatch):
+    rec = session(tmp_path)
+    stopping, resume, waiting = Event(), Event(), Event()
+    monkeypatch.setattr(rec.writer, "write_manifest", Mock(side_effect=OSError("write failed")))
+
+    def stop():
+        stopping.set()
+        assert resume.wait(5)
+
+    def second_close():
+        waiting.set()
+        rec.close("other")
+
+    rec.sandbox.stop.side_effect = stop
+    with ThreadPoolExecutor(2) as pool:
+        owner = pool.submit(rec.close, "first")
+        try:
+            assert stopping.wait(5)
+            waiter = pool.submit(second_close)
+            assert waiting.wait(5)
+            assert not waiter.done()
+            with pytest.raises(RecorderClosedError):
+                rec.record_step(command="late")
+        finally:
+            resume.set()
+        with pytest.raises(OSError, match="write failed"):
+            owner.result(timeout=5)
+        with pytest.raises(RuntimeError, match="finalization failed during manifest"):
+            waiter.result(timeout=5)
+    assert_terminal(rec)
+    assert events(rec)[-1]["data"]["reason"] == "first"
+
+
+def test_deadline_stop_surfaces_manifest_failure_and_ignores_late_span(tmp_path, monkeypatch):
+    clock = Mock(return_value=1.0)
+    monkeypatch.setattr("agentbox.recorder.time", SimpleNamespace(monotonic=clock))
+
+    def approve(request):
+        clock.return_value += 2
+        return True
+
+    policy = SecurityPolicy(rules=[CommandRule(PolicyAction.REQUIRE_APPROVAL, prefix="echo")])
+    rec = session(tmp_path, contract=TaskContract(deadline_s=1), policy=policy,
+                  approver=CallbackApprover(approve))
+    processor = _Callbacks(rec)
+    span = SimpleNamespace(trace_id="t", span_id="s", span_data=SimpleNamespace(type="function"))
+    processor.on_span_start(span)
+    monkeypatch.setattr(rec.writer, "write_manifest", Mock(side_effect=OSError("write failed")))
+    model = Mock()
+    model.next_action.return_value = {"command": "echo example"}
+    with pytest.raises(OSError, match="write failed"):
+        run_agent("example", model, rec, verbose=False)
+    model.next_action.assert_called_once()
+    before = rec.log_path.read_bytes()
+    processor.on_span_end(span)
+    processor.shutdown()
+    assert_terminal(rec)
+    assert rec.log_path.read_bytes() == before
+    records = events(rec)
+    assert [e["event_type"] for e in records] == [
+        "session.start", "approval.requested", "approval.decision", "contract.verdict", "session.end",
+    ]
+    assert records[-2]["data"]["budget_exceeded"]["limit"] == "deadline_s"
+    assert records[-1]["data"]["reason"] == "contract_budget_exceeded:deadline_s"
+    problems, incomplete = verify_log(rec.log_path, key(rec))
+    assert not problems and incomplete
