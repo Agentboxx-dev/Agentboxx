@@ -493,20 +493,47 @@ class Recorder:
 
         return extra_counts
 
-    def _enforce_contract_budgets(self):
+    def _enforce_contract_budgets(self, *, before_dispatch=False) -> dict[str, Any] | None:
         if self.contract is None:
-            return
+            return None
         with self._condition:
             if self.closed:
-                return
+                return None
             violation = self.contract.check_budgets(
                 self.step_index,
                 self.cumulative_duration_ms / 1000.0,
                 time.monotonic() - self.start_wall_clock,
+                before_dispatch=before_dispatch,
             )
             if violation:
                 self._budget_exceeded = violation
                 self.close(reason=f"contract_budget_exceeded:{violation['limit']}")
+            return violation
+
+    def _budget_refusal(self, command: str, violation: dict[str, Any]) -> dict[str, Any]:
+        """Return a simulated observation. Only the verdict and stop enter the log."""
+        command, redactions = self._redactor.redact(command)
+        limit = violation["limit"]
+        return {
+            "blocked": True,
+            "budget_exceeded": violation.copy(),
+            "signals": [],
+            "sandbox": None,
+            "observation": {
+                "command": command,
+                "command_fingerprint": fingerprint(command),
+                "exit_code": 126,
+                "timed_out": False,
+                "output_limit_exceeded": False,
+                "stdout": _make_stream_record(""),
+                "stderr": _make_stream_record(f"Contract budget exhausted ({limit})."),
+                "error_signature": f"ContractBudgetExceeded:{limit}",
+                "error_class": "ContractBudgetExceeded",
+                "workspace_hash": None,
+                "duration_ms": 0,
+                "redactions": redactions,
+            },
+        }
 
     @_recording
     def run(
@@ -542,7 +569,11 @@ class Recorder:
         # Commit dispatch only after approval. A close during that wait wins.
         with self._condition:
             self._require_open()
-            self.step_index += 1
+            violation = self._enforce_contract_budgets(before_dispatch=True)
+            if not violation:
+                self.step_index += 1
+        if violation:
+            return self._budget_refusal(command, violation)
         if self.sandbox:
             obs = self.sandbox.run(command, timeout_s)
         else:

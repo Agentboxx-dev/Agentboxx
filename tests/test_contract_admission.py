@@ -2,6 +2,7 @@
 
 import json
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import Mock
 
 import jsonschema
@@ -106,3 +107,51 @@ def test_negative_callback_duration_cannot_restore_budget(tmp_path):
     rec.record_step(command="second", duration_ms=-50)
     rec.record_tool_call(tool_name="third", tool_source="test", duration_ms=20)
     signed_stop(rec, "max_duration_s", 3, 0.11)
+
+
+@pytest.mark.parametrize("steps", [0, 1, 2])
+def test_step_refusal_counts_attempt_without_dispatch(tmp_path, monkeypatch, steps):
+    rec = recorder(tmp_path, contract=TaskContract(max_steps=steps))
+    dispatch = Mock(side_effect=lambda command, ws, timeout: build_observation(
+        command, 0, Capture(), Capture(), False, False, ws, 1
+    ))
+    monkeypatch.setattr("agentbox.recorder.run_command", dispatch)
+    for index in range(steps):
+        rec.run(f"echo {index}")
+        assert not rec.closed
+    result = rec.run("echo refused")
+    assert dispatch.call_count == steps
+    assert result["blocked"] and result["signals"] == [] and result["sandbox"] is None
+    assert result["observation"]["error_class"] == "ContractBudgetExceeded"
+    assert result["observation"]["exit_code"] == 126
+    assert result["budget_exceeded"] == rec.contract_verdict.budget_exceeded
+    assert signed_stop(rec, "max_steps", steps, steps + 1) == ["step"] * steps
+    assert "refused" not in rec.log_path.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("limit", ["deadline_s", "max_duration_s"])
+@pytest.mark.parametrize("seconds", [0, 1])
+def test_spent_time_blocks_sandbox_at_equality(tmp_path, monkeypatch, seconds, limit):
+    backend = Mock()
+    backend.describe.return_value = {"backend": "test"}
+    backend.run.side_effect = AssertionError("unexpected dispatch")
+    clock = Mock(return_value=10.0)
+    monkeypatch.setattr("agentbox.recorder.time", SimpleNamespace(monotonic=clock))
+    rec = recorder(tmp_path, contract=TaskContract(**{limit: seconds}), sandbox=backend)
+    if seconds:
+        rec.record_step(command="prior", duration_ms=1000)
+        clock.return_value += seconds
+    assert not rec.closed
+    assert rec.run("echo example")["blocked"]
+    backend.run.assert_not_called()
+    backend.stop.assert_called_once()
+    assert signed_stop(rec, limit, seconds, seconds) == ["step"] * seconds
+
+
+def test_completion_at_step_and_duration_limit_can_pass(tmp_path):
+    rec = recorder(tmp_path, contract=TaskContract(max_steps=1, max_duration_s=0.1))
+    rec.record_tool_call(tool_name="lookup", tool_source="test", duration_ms=100)
+    assert not rec.closed
+    rec.close("finished")
+    assert rec.contract_verdict.passed
+    assert rec.contract_verdict.budget_exceeded is None
