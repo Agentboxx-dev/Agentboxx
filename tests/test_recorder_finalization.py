@@ -4,6 +4,7 @@ import atexit
 from concurrent.futures import ThreadPoolExecutor
 import json
 from pathlib import Path
+import subprocess
 from threading import Event
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -17,6 +18,7 @@ from agentbox import (
     SecurityPolicy, TaskContract,
 )
 from agentbox.agent import run_agent
+from agentbox.docker_backend import DockerSandbox, docker_available
 from agentbox.integrations.openai_agents import _Callbacks
 from agentbox.signer import (
     generate_ed25519_keypair, manifest_path, receipt_path, verify_file, verify_log,
@@ -322,3 +324,31 @@ def test_deadline_stop_surfaces_manifest_failure_and_ignores_late_span(tmp_path,
     assert records[-1]["data"]["reason"] == "contract_budget_exceeded:deadline_s"
     problems, incomplete = verify_log(rec.log_path, key(rec))
     assert not problems and incomplete
+
+
+def test_docker_manifest_failure_releases_container_and_watcher(tmp_path):
+    if not docker_available():
+        pytest.skip("Docker daemon unavailable")
+    backend = DockerSandbox(str(tmp_path / "workspace"))
+    backend.start()
+    try:
+        rec = Recorder(
+            "docker", workspace=backend.workspace, sandbox=backend,
+            key_path=tmp_path / "key", log_dir=str(tmp_path / "runs"),
+        )
+        watcher = backend._events_proc
+        manifest_path(rec.log_path).mkdir()
+        with pytest.raises((PermissionError, IsADirectoryError)):
+            rec.close("finished")
+        assert not backend.started
+        assert backend._events_proc is None
+        if watcher is not None:
+            watcher.wait(timeout=10)
+        listing = subprocess.run(
+            ["docker", "ps", "-a", "--filter", f"name={backend.name}", "--format", "{{.Names}}"],
+            capture_output=True, text=True, check=True, timeout=15,
+        )
+        assert backend.name not in listing.stdout.splitlines()
+    finally:
+        if backend.started:
+            backend.stop()
