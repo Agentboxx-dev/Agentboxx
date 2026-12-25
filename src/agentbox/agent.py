@@ -10,6 +10,8 @@ import urllib.error
 import urllib.request
 from typing import Any
 
+from .recorder import RecorderClosedError
+
 
 def _get_platform_py() -> str:
     return "python" if sys.platform == "win32" else "python3"
@@ -178,12 +180,24 @@ def run_agent(
     Returns:
         dict: Summary containing ``reason`` and optional ``final`` response.
     """
+    def stopped():
+        return {"reason": getattr(recorder, "close_reason", "closed"), "final": None}
+
+    if getattr(recorder, "closed", False):
+        return stopped()
     if hasattr(recorder, "set_goal"):
-        recorder.set_goal(goal)
+        try:
+            recorder.set_goal(goal)
+        except RecorderClosedError:
+            return stopped()
     messages = [{"role": "user", "content": f"Goal: {goal}"}]
     reason, final = "max_steps", None
     for _ in range(max_steps):
+        if getattr(recorder, "closed", False):
+            return stopped()
         action = model.next_action(messages)
+        if getattr(recorder, "closed", False):
+            return stopped()
         messages.append({"role": "assistant", "content": json.dumps(action)})
         if action.get("final") is not None:
             reason, final = "final_answer", action["final"]
@@ -192,7 +206,12 @@ def run_agent(
         if not cmd:
             messages.append({"role": "user", "content": "Reply with a command or a final answer."})
             continue
-        result = recorder.run(cmd, thought=action.get("thought", ""))
+        try:
+            result = recorder.run(cmd, thought=action.get("thought", ""))
+        except RecorderClosedError:
+            return stopped()
+        if getattr(recorder, "closed", False):
+            return stopped()
         obs, signals = result["observation"], result["signals"]
         if verbose:
             print(f"[{recorder.step_index}] {action.get('thought', '')}\n    $ {cmd}  -> exit {obs['exit_code']}")

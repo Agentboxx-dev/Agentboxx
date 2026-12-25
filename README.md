@@ -148,6 +148,16 @@ print(result["signals"])                 # loop warnings, if any
 rec.close("done")                        # also stops the container
 ~~~
 
+Calling `close()` stops admission immediately. The recorder finishes any
+in-flight action before sealing the log. The first reason is available as
+`rec.close_reason` and repeated successful closes are safe. A close requested
+inside an approval callback cancels dispatch and finishes as the call unwinds.
+Late calls to `run`, `record_step`, `record_tool_call` or `set_goal` raise
+`agentbox.RecorderClosedError` (a `RuntimeError`). Start a new session for
+further work. The LangChain and OpenAI Agents adapters ignore late callbacks.
+When the recorder closes automatically, `run_agent` returns its stop reason
+and `final=None`.
+
 `agentbox.agent.run_agent` wraps this in a ReAct-style loop. `ScriptedModel` needs no API key. `GeminiModel` connects to Google Gemini via standard-library REST (needs `GEMINI_API_KEY`, validated end-to-end). `AnthropicModel` is an optional adapter (`pip install anthropic`, set `ANTHROPIC_API_KEY`).
 
 ### Record tool calls (MCP and other agent frameworks)

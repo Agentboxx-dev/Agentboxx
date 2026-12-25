@@ -5,9 +5,10 @@ from __future__ import annotations
 import hashlib
 import threading
 import time
+from contextlib import suppress
 from typing import TYPE_CHECKING, Any
 
-from ..recorder import Recorder
+from ..recorder import Recorder, RecorderClosedError
 
 if TYPE_CHECKING:
     from agents.tracing import TracingProcessor
@@ -29,7 +30,10 @@ class _Callbacks:
         self.recorder = recorder
         self._lock = threading.RLock()
         self._stopped = False
-        self._pending: dict[tuple[str, str], tuple[str, float]] = {}
+
+    @property
+    def _pending(self) -> dict[tuple[str, str], tuple[str, float]]:
+        return self.recorder._pending_callbacks(self)
 
     def _label(self, value: Any, fallback: str = "unknown") -> str:
         if not isinstance(value, str) or not value.strip() or len(value) > 256:
@@ -37,8 +41,8 @@ class _Callbacks:
         return self.recorder._redactor.redact(value)[0]
 
     def _append(self, event: str, data: dict) -> None:
-        if not self.recorder.closed:
-            self.recorder.writer.append(event, data)
+        with suppress(RecorderClosedError):
+            self.recorder._record_metadata(event, data)
 
     def on_trace_start(self, trace):
         with self._lock:
@@ -60,7 +64,7 @@ class _Callbacks:
                         "state": "interrupted",
                     },
                 )
-                del self._pending[key]
+                self._pending.pop(key, None)
 
     def on_trace_end(self, trace):
         with self._lock:
@@ -89,14 +93,15 @@ class _Callbacks:
 
     def _tool(self, name, server, context, state, duration):
         source = "openai-agents" if server is None else "mcp:" + self._label(server)
-        self.recorder.record_tool_call(
-            tool_name=self._label(name, "tool"),
-            tool_source=source,
-            arguments={"openai": context},
-            result={"state": state},
-            duration_ms=duration,
-            is_error=state in {"failed", "incomplete", "interrupted"},
-        )
+        with suppress(RecorderClosedError):
+            self.recorder.record_tool_call(
+                tool_name=self._label(name, "tool"),
+                tool_source=source,
+                arguments={"openai": context},
+                result={"state": state},
+                duration_ms=duration,
+                is_error=state in {"failed", "incomplete", "interrupted"},
+            )
 
     def on_span_end(self, span):
         with self._lock:
