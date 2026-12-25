@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
+from uuid import uuid4
 
 import jsonschema
 import pytest
@@ -267,3 +268,42 @@ def test_expiry_after_policy_write_is_checked_at_dispatch(tmp_path, monkeypatch)
     assert signed_stop(rec, "deadline_s", 0, 1) == [
         "approval.requested", "approval.decision", "policy.approved",
     ]
+
+
+def test_langchain_keeps_completed_tool_when_duration_runs_over(tmp_path, monkeypatch):
+    pytest.importorskip("langchain_core")
+    from agentbox.integrations import langchain
+
+    clock = Mock(return_value=10.0)
+    monkeypatch.setattr(langchain, "time", SimpleNamespace(monotonic=clock))
+    rec = recorder(tmp_path, contract=TaskContract(max_duration_s=0.1))
+    handler = langchain.AgentboxxCallbackHandler("case", recorder=rec)
+    first, other = uuid4(), uuid4()
+    for uid in (first, other):
+        handler.on_tool_start({"name": "example"}, "input", run_id=uid)
+    clock.return_value += 0.25
+    handler.on_tool_end("completed", run_id=first)
+    assert rec.closed
+    handler.on_tool_end("late", run_id=other)
+    assert signed_stop(rec, "max_duration_s", 1, 0.25) == ["step"]
+
+
+def test_openai_keeps_completed_tool_when_duration_runs_over(tmp_path, monkeypatch):
+    pytest.importorskip("agents.tracing")
+    from agentbox.integrations import openai_agents
+
+    clock = Mock(return_value=10.0)
+    monkeypatch.setattr(openai_agents, "time", SimpleNamespace(monotonic=clock))
+    rec = recorder(tmp_path, contract=TaskContract(max_duration_s=0.1))
+    processor = openai_agents.create_processor(rec)
+    span = SimpleNamespace(
+        trace_id="trace", span_id="span", parent_id=None, error=None,
+        span_data=SimpleNamespace(type="function", name="lookup", mcp_data=None),
+    )
+    processor.on_span_start(span)
+    clock.return_value += 0.25
+    processor.on_span_end(span)
+    assert rec.closed
+    processor.on_trace_end(span)
+    processor.shutdown()
+    assert signed_stop(rec, "max_duration_s", 1, 0.25) == ["tool.call"]
