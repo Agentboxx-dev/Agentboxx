@@ -898,7 +898,7 @@ class Recorder:
                 self._condition.notify_all()
                 return
         try:
-            self._seal(self.close_reason)
+            self._finalize()
         except BaseException:
             self._close_failed = True
             raise
@@ -910,13 +910,19 @@ class Recorder:
             for forward in pending:
                 forward()
 
-    def _seal(self, reason: str) -> None:
-        if hasattr(self, "_atexit_cleanup"):
+    def _finalize(self) -> None:
+        # Only the close owner reaches here. Contract assertions may still need
+        # the sandbox, so release it after the last attempt to seal the log.
+        try:
+            self._seal(self.close_reason)
+        finally:
             try:
+                if self.sandbox is not None:
+                    self.sandbox.stop()
+            finally:
                 atexit.unregister(self._atexit_cleanup)
-            except Exception:
-                pass
 
+    def _seal(self, reason: str) -> None:
         if self.contract:
             elapsed_wall_s = time.monotonic() - self.start_wall_clock
             cumulative_duration_s = self.cumulative_duration_ms / 1000.0
@@ -944,25 +950,17 @@ class Recorder:
 
         self.writer.write_manifest()
 
-        receipt_error: RuntimeError | None = None
         if self.ed25519_key:
             self.writer.write_receipt(session_id=self.session_id)
+        elif self.require_receipt:
+            raise RuntimeError(
+                "agentbox: require_receipt=True, but no Ed25519 key is available; "
+                "cannot create receipt. Run 'agentbox keygen' or pass ed25519_key_path."
+            )
         else:
-            if self.require_receipt:
-                receipt_error = RuntimeError(
-                    "agentbox: require_receipt=True, but no Ed25519 key is available; "
-                    "cannot create receipt. Run 'agentbox keygen' or pass ed25519_key_path."
-                )
-            else:
-                warnings.warn(
-                    "agentbox: no Ed25519 key found, receipt not created. "
-                    "Run 'agentbox keygen' to enable third-party verification.",
-                    UserWarning,
-                    stacklevel=2,
-                )
-
-        if self.sandbox:
-            self.sandbox.stop()
-
-        if receipt_error is not None:
-            raise receipt_error
+            warnings.warn(
+                "agentbox: no Ed25519 key found, receipt not created. "
+                "Run 'agentbox keygen' to enable third-party verification.",
+                UserWarning,
+                stacklevel=2,
+            )
