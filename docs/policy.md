@@ -35,6 +35,16 @@ out["observation"]["exit_code"]      # 126, with an explanation in stderr
 - **Programmatic Callback (`CallbackApprover`)**: Integrates with custom webhook bots, Slack/Discord alerts, or ticketing services.
 - **Audit Ledger**: Every request and operator decision is recorded as signed `approval.requested` and `approval.decision` events in the tamper-evident `.ndjson` ledger. Approved commands log `policy.approved` before executing as a normal `step`.
 
+## Interaction with task contracts
+
+An exhausted contract stops a new command before policy evaluation or an
+approval prompt. A policy block still consumes one step. After an approval
+wait, the recorder checks the remaining budget before writing `policy.approved`
+and checks again at dispatch. A deadline can expire during either the wait or
+the write. The signed log retains completed decisions, and the budget stop
+adds no command step. Use the [contract verdict](log-format.md#contract-stops)
+to distinguish refusals from policy blocks.
+
 ## Limits
 
 This is a guardrail against accidents, not a boundary. Regex filtering of shell text cannot stop a determined or obfuscated command (encodings, scripts, shell expansion). Matching is deliberately conservative, so false positives are possible (for example a quoted `.env` in a commit message). The Docker container remains the ultimate boundary.

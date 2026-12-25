@@ -50,13 +50,30 @@ The first record has `prev_hash = GENESIS`. Every later record has `prev_hash` e
 | `sandbox.crash` | OOM kill or stopped container | `step_index`, `kind`, `exit_code`, `running`, `oom_killed`, `oom_events` |
 | `network.egress` | Outbound request through egress proxy | `step_index`, `method`, `host`, `port`, `allowed`, `blocked_reason`, `ts` |
 | `policy.blocked` | A `SecurityPolicy` stopped a command before it ran (the command was **not** executed) | `step_index`, `command`, `command_fingerprint`, `action`, `rule`, `reason`, `matched`, `approval`, `thought`, `redactions`, optional `agent_id`, `tool`, `parent_step_index`, `usage` |
-| `policy.approved` | A command needing approval was approved and then ran; its `step` follows | same fields as `policy.blocked` |
+| `policy.approved` | Authorization was granted. A subsequent `step` records execution if the final budget check permits dispatch. | same fields as `policy.blocked` |
 | `approval.requested` | A `SecurityPolicy` required approval and execution paused to request confirmation | `step_index`, `command`, `command_fingerprint`, `rule`, `reason`, `requested_at`, optional `timeout_s`, `thought`, `tool`, `metadata` |
 | `approval.decision` | Human operator or handler responded to the approval request | `approved`, `approver`, `rationale`, `decision_at`, `timed_out` |
 | `contract.verdict` | Before close, if contract configured | `passed`, `summary`, `assertions` (`name`, `kind`, `passed`, `details`), optional `budget_exceeded` |
 | `session.end` | Once, last, when closed | `reason`, `steps` |
 
 Commands, output and `thought` are redacted before they are hashed. `redactions` counts how many secrets were removed per pattern, never the values. `usage` holds token counts supplied by the caller; agentbox never computes them. A stream (`stdout`, `stderr`) holds `text` (the head and tail of the output), `total_bytes`, `truncated` and a `sha256` of the stored text.
+
+### Contract stops
+
+A budget refusal produces a failed `contract.verdict` followed by
+`session.end` with reason `contract_budget_exceeded:<limit>`. The recorder
+checks `max_steps`, `max_duration_s` and `deadline_s` in that order. The
+verdict retains the first triggering decision even if another limit expires
+during finalization. Assertions and test-integrity results remain in the verdict.
+
+- For a refused command, `budget_exceeded.actual` holds the attempted ordinal
+  for a step limit or the measured seconds for a time limit. Equality means
+  the time allowance was spent before a new command could begin.
+- The refusal adds no `step` or `policy.blocked` event. The synthetic observation
+  is returned to the caller only. The terminal step count includes recorded
+  commands, tools and policy blocks.
+- A completed action that exceeds a limit retains its real observation and
+  any analysis signals before the verdict. Its step counts toward the total.
 
 ### Tool calls
 
