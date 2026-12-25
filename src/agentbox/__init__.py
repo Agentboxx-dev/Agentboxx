@@ -28,7 +28,7 @@ from .approval import (
 )
 from .loop_detector import LoopConfig, LoopDetector
 from .policy import CommandRule, PolicyAction, PolicyDecision, SecurityPolicy
-from .recorder import Recorder
+from .recorder import Recorder, RecorderClosedError
 from .semantic_detector import SemanticDriftConfig, SemanticDriftDetector
 from .signer import ChainWriter, load_or_create_key, verify_file, verify_log
 
@@ -45,6 +45,7 @@ __all__ = [
     "DockerNotAvailable",
     "EgressPolicy",
     "Recorder",
+    "RecorderClosedError",
     "SecurityPolicy",
     "ApprovalDecision",
     "ApprovalHandler",

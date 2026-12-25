@@ -5,8 +5,11 @@ import os
 import signal as _signal
 import time
 import warnings
+from functools import wraps
 from pathlib import Path
+from threading import Condition, get_ident
 from typing import Any, Callable
+from weakref import WeakKeyDictionary
 
 from .contract import ContractVerdict, TaskContract
 from .executor import error_signature, fingerprint, run_command
@@ -46,6 +49,28 @@ def _make_stream_record(
         "truncated": truncated,
         "sha256": hashlib.sha256(encoded).hexdigest(),
     }
+
+
+class RecorderClosedError(RuntimeError):
+    """The session has stopped accepting actions."""
+
+
+def _recording(method):
+    """Serialize operations without holding a mutex through user code or I/O."""
+    @wraps(method)
+    def guarded(self, *args, **kwargs):
+        with self._condition:
+            if self._owner == get_ident() and not self.closed:
+                raise RuntimeError("Cannot nest recorder operations")
+            self._condition.wait_for(lambda: self.closed or self._owner is None)
+            self._require_open()
+            self._owner = get_ident()
+        try:
+            return method(self, *args, **kwargs)
+        finally:
+            self._finish_operation()
+
+    return guarded
 
 
 class Recorder:
@@ -130,8 +155,12 @@ class Recorder:
 
         self.detector = LoopDetector(loop_cfg)
         self.step_index = 0
-        self.closed = False
-        self._register_exit_handlers()
+        self._condition = Condition()
+        self._owner: int | None = None
+        self._close_reason: str | None = None
+        self._close_failed = False
+        self._callbacks = WeakKeyDictionary()
+        self._deferred_signals = []
 
         if isinstance(contract, dict):
             self.contract: TaskContract | None = TaskContract.from_dict(contract)
@@ -169,13 +198,40 @@ class Recorder:
             start["contract"] = self.contract.to_dict()
 
         self.writer.append("session.start", start)
+        self._register_exit_handlers()
 
+    @property
+    def closed(self) -> bool:
+        return self._close_reason is not None
+
+    @property
+    def close_reason(self) -> str | None:
+        """The first close request, including automatic contract stops."""
+        return self._close_reason
+
+    def _require_open(self):
+        if self.closed:
+            raise RecorderClosedError("Recorder is closed")
+
+    def _pending_callbacks(self, adapter) -> dict:
+        """Pending payloads belong to the session and expire on either owner's close."""
+        with self._condition:
+            if self.closed:
+                return {}
+            return self._callbacks.setdefault(adapter, {})
+
+    @_recording
+    def _record_metadata(self, event: str, data: dict) -> None:
+        self.writer.append(event, data)
+
+    @_recording
     def set_goal(self, goal: str | None) -> None:
         """Set or update the goal for semantic drift detection."""
         self.goal = goal
         if self.semantic_detector:
             self.semantic_detector.set_goal(goal)
 
+    @_recording
     def record_step(
         self,
         *,
@@ -280,6 +336,7 @@ class Recorder:
 
         return {"observation": obs, "signals": signals}
 
+    @_recording
     def record_tool_call(
         self,
         *,
@@ -443,6 +500,7 @@ class Recorder:
             ):
                 self.close(reason="contract_budget_exceeded:deadline_s")
 
+    @_recording
     def run(
         self,
         command: str,
@@ -466,8 +524,6 @@ class Recorder:
         Returns:
             dict[str, Any]: Contains 'observation', 'signals', and optional 'sandbox' metrics.
         """
-        self.step_index += 1
-
         if self.policy is not None:
             blocked = self._apply_policy(
                 command, thought, tool=tool, parent_step=parent_step, usage=usage
@@ -475,6 +531,10 @@ class Recorder:
             if blocked is not None:
                 return blocked
 
+        # Commit dispatch only after approval. A close during that wait wins.
+        with self._condition:
+            self._require_open()
+            self.step_index += 1
         if self.sandbox:
             obs = self.sandbox.run(command, timeout_s)
         else:
@@ -577,7 +637,7 @@ class Recorder:
 
         event = {
             "session_id": self.session_id,
-            "step_index": self.step_index,
+            "step_index": self.step_index + 1,
             "thought": thought,
             "command": cmd,
             "command_fingerprint": fingerprint(cmd),
@@ -625,7 +685,7 @@ class Recorder:
                     command_fingerprint=fingerprint(command),
                     rule=decision.rule,
                     reason=decision.reason,
-                    step_index=self.step_index,
+                    step_index=self.step_index + 1,
                     thought=thought,
                     tool=tool,
                     timeout_s=getattr(handler, "timeout_s", None),
@@ -638,6 +698,7 @@ class Recorder:
             else:
                 approval = self.policy.request_approval(command, decision)
 
+        self._require_open()
         event = self._policy_event(
             command, thought, decision, approval, tool, parent_step, usage
         )
@@ -646,6 +707,7 @@ class Recorder:
             self.writer.append("policy.approved", event)
             return None
 
+        self.step_index += 1
         self.writer.append("policy.blocked", event)
 
         message = (
@@ -717,17 +779,26 @@ class Recorder:
                 prev_h = _signal.getsignal(sig)
 
                 def _signal_handler(signum, frame, old_h=prev_h):
+                    def forward():
+                        if callable(old_h):
+                            old_h(signum, frame)
+                        elif old_h == _signal.SIG_DFL:
+                            _signal.signal(signum, _signal.SIG_DFL)
+                            os.kill(os.getpid(), signum)
+
+                    # Never interrupt a write with a second write or a default
+                    # termination handler. Forward once the owner has sealed.
+                    if self._owner == get_ident():
+                        self._deferred_signals.append(forward)
+                        self.close(reason=f"signal_{_signal.Signals(signum).name.lower()}")
+                        return
                     if not self.closed:
                         try:
                             sig_name = _signal.Signals(signum).name.lower()
                             self.close(reason=f"signal_{sig_name}")
                         except Exception:
                             pass
-                    if callable(old_h):
-                        old_h(signum, frame)
-                    elif old_h == _signal.SIG_DFL:
-                        _signal.signal(signum, _signal.SIG_DFL)
-                        os.kill(os.getpid(), signum)
+                    forward()
 
                 _signal.signal(sig, _signal_handler)
         except (ValueError, AttributeError, RuntimeError):
@@ -749,11 +820,44 @@ class Recorder:
         Args:
             reason: Explanation of why the session finished.
         """
-        if self.closed:
-            return
+        with self._condition:
+            first = not self.closed
+            if first:
+                self._close_reason = reason if reason is not None else "done"
+                self._callbacks.clear()
+                self._condition.notify_all()
+            if self._owner == get_ident():
+                # In particular, contract stops and reentrant approvals must
+                # let the active operation finish writing before sealing.
+                return
+            if not first or self._owner is not None:
+                self._condition.wait_for(lambda: self._owner is None)
+                if self._close_failed:
+                    raise RuntimeError("Recorder finalization failed")
+                return
+            self._owner = get_ident()
+        self._finish_operation()
 
-        self.closed = True
+    def _finish_operation(self):
+        with self._condition:
+            if not self.closed:
+                self._owner = None
+                self._condition.notify_all()
+                return
+        try:
+            self._seal(self.close_reason)
+        except BaseException:
+            self._close_failed = True
+            raise
+        finally:
+            with self._condition:
+                self._owner = None
+                self._condition.notify_all()
+            pending, self._deferred_signals = self._deferred_signals, []
+            for forward in pending:
+                forward()
 
+    def _seal(self, reason: str) -> None:
         if hasattr(self, "_atexit_cleanup"):
             try:
                 atexit.unregister(self._atexit_cleanup)

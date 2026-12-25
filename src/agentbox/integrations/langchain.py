@@ -5,6 +5,7 @@ HMAC-signed and hash-chained flight log.
 """
 import json
 import time
+from contextlib import suppress
 from typing import Any
 from uuid import UUID
 
@@ -16,7 +17,7 @@ except ImportError:
         "Install it with: pip install agentboxx[langchain]"
     ) from None
 
-from ..recorder import Recorder
+from ..recorder import Recorder, RecorderClosedError
 
 
 class AgentboxxCallbackHandler(BaseCallbackHandler):
@@ -41,7 +42,10 @@ class AgentboxxCallbackHandler(BaseCallbackHandler):
             if recorder is not None
             else Recorder(session_id=session_id, log_dir=log_dir, **kwargs)
         )
-        self._pending_tools: dict[UUID | str, dict[str, Any]] = {}
+
+    @property
+    def _pending_tools(self) -> dict[UUID | str, dict[str, Any]]:
+        return self.recorder._pending_callbacks(self)
 
     @property
     def session_id(self) -> str:
@@ -64,6 +68,8 @@ class AgentboxxCallbackHandler(BaseCallbackHandler):
         **kwargs: Any,
     ) -> None:
         """Record the start of a tool execution."""
+        if self.recorder.closed:
+            return
         tool_name = "tool"
         if serialized:
             tool_name = serialized.get("name") or serialized.get("id", ["tool"])[-1]
@@ -93,6 +99,8 @@ class AgentboxxCallbackHandler(BaseCallbackHandler):
         **kwargs: Any,
     ) -> None:
         """Record a completed tool execution into the signed chain."""
+        if self.recorder.closed:
+            return
         pending = self._pending_tools.pop(run_id, None)
         duration_ms = 0
         tool_name = "tool"
@@ -110,7 +118,7 @@ class AgentboxxCallbackHandler(BaseCallbackHandler):
             except (TypeError, ValueError):
                 stdout = str(output)
 
-        self.recorder.record_step(
+        self._record_step(
             command=cmd,
             stdout=stdout,
             exit_code=0,
@@ -127,6 +135,8 @@ class AgentboxxCallbackHandler(BaseCallbackHandler):
         **kwargs: Any,
     ) -> None:
         """Record a failed tool execution into the signed chain."""
+        if self.recorder.closed:
+            return
         pending = self._pending_tools.pop(run_id, None)
         duration_ms = 0
         tool_name = "tool"
@@ -138,13 +148,18 @@ class AgentboxxCallbackHandler(BaseCallbackHandler):
 
         stderr = str(error)
 
-        self.recorder.record_step(
+        self._record_step(
             command=cmd,
             stderr=stderr,
             exit_code=1,
             tool=tool_name,
             duration_ms=duration_ms,
         )
+
+    def _record_step(self, **kwargs):
+        # The caller can close the session while a completion is being prepared.
+        with suppress(RecorderClosedError):
+            self.recorder.record_step(**kwargs)
 
     def on_chain_end(
         self,
