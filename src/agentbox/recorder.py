@@ -925,11 +925,21 @@ class Recorder:
     def _finalize(self) -> None:
         # Only the close owner reaches here. Contract assertions may still need
         # the sandbox, so release it after the last attempt to seal the log.
-        failures = []
+        failures: list[tuple[str, BaseException]] = []
         stage = "contract evaluation"
         try:
             if self.contract:
-                self._evaluate_contract()
+                try:
+                    self._evaluate_contract()
+                except Exception as error:
+                    # No verdict write has started. Record the failed evaluation
+                    # without exposing exception text or fabricating results.
+                    failures.append((stage, error))
+                    self.contract_verdict = ContractVerdict(
+                        passed=False,
+                        summary="Contract evaluation failed",
+                        budget_exceeded=self._budget_exceeded,
+                    )
                 stage = "contract.verdict"
                 self.writer.append("contract.verdict", self.contract_verdict.to_dict())
             stage = "session.end"
@@ -980,7 +990,8 @@ class Recorder:
 
     def _finish_receipt(self) -> None:
         if self.ed25519_key:
-            self.writer.write_receipt(session_id=self.session_id)
+            if self.writer.write_receipt(session_id=self.session_id) is None:
+                raise RuntimeError("Recorder did not create the configured receipt")
         elif self.require_receipt:
             raise RuntimeError(
                 "agentbox: require_receipt=True, but no Ed25519 key is available; "

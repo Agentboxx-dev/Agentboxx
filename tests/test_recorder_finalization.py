@@ -2,9 +2,11 @@
 
 import atexit
 import json
+from pathlib import Path
 from unittest.mock import Mock
 import warnings
 
+import jsonschema
 import pytest
 
 from agentbox import Recorder, RecorderClosedError, TaskContract
@@ -177,4 +179,70 @@ def test_body_exception_survives_cleanup_failure(tmp_path):
     assert caught.value is body_error
     assert_terminal(rec)
     assert events(rec)[-1]["data"]["reason"] == "exception:ValueError"
+    assert verify_log(rec.log_path, key(rec)) == ([], [])
+
+
+@pytest.mark.parametrize("budget_stop", [False, True])
+def test_evaluation_failure_has_a_signed_failed_verdict(tmp_path, monkeypatch, budget_stop):
+    contract = TaskContract(max_steps=0 if budget_stop else None)
+    rec = session(tmp_path, contract=contract)
+    primary = ValueError("private assertion detail")
+
+    def fail(**kwargs):
+        assert kwargs["sandbox"] is rec.sandbox
+        rec.sandbox.stop.assert_not_called()
+        raise primary
+
+    evaluate = Mock(side_effect=fail)
+    monkeypatch.setattr(contract, "evaluate", evaluate)
+    with pytest.raises(ValueError) as caught:
+        if budget_stop:
+            rec.run("echo refused")
+        else:
+            rec.close("finished")
+    assert caught.value is primary
+    assert_terminal(rec)
+    evaluate.assert_called_once()
+    records = events(rec)
+    assert [e["event_type"] for e in records] == ["session.start", "contract.verdict", "session.end"]
+    verdict = records[-2]["data"]
+    assert verdict == rec.contract_verdict.to_dict()
+    assert verdict["passed"] is False
+    assert verdict["assertions"] == []
+    assert "evaluation failed" in verdict["summary"]
+    expected = {"limit": "max_steps", "budget": 0, "actual": 1} if budget_stop else None
+    assert verdict["budget_exceeded"] == expected
+    reason = "contract_budget_exceeded:max_steps" if budget_stop else "finished"
+    assert records[-1]["data"]["reason"] == reason
+    assert "private assertion detail" not in rec.log_path.read_text(encoding="utf-8")
+    assert verify_log(rec.log_path, key(rec)) == ([], [])
+    assert verify_receipt(rec.log_path, receipt_path(rec.log_path), tmp_path / "public")[0] == []
+    schema = Path(__file__).resolve().parents[1] / "docs" / "schema.json"
+    validator = jsonschema.Draft202012Validator(json.loads(schema.read_bytes()))
+    for line in rec.log_path.read_bytes().splitlines():
+        validator.validate(json.loads(line))
+
+
+def test_evaluation_and_verdict_write_failure_leave_original_prefix(tmp_path, monkeypatch):
+    rec = session(tmp_path, contract=TaskContract())
+    monkeypatch.setattr(rec.contract, "evaluate", Mock(side_effect=ValueError("evaluation failed")))
+    append = Mock(side_effect=OSError("append failed"))
+    monkeypatch.setattr(rec.writer, "append", append)
+    with pytest.raises(ValueError, match="evaluation failed"):
+        rec.close()
+    assert_terminal(rec)
+    append.assert_called_once()
+    assert [e["event_type"] for e in events(rec)] == ["session.start"]
+    assert not manifest_path(rec.log_path).exists()
+    with pytest.raises(RuntimeError, match="contract evaluation, contract.verdict"):
+        rec.close()
+
+
+def test_missing_required_receipt_cannot_report_success(tmp_path):
+    rec = session(tmp_path, require_receipt=True)
+    rec.writer.ed25519_key = None
+    with pytest.raises(RuntimeError, match="receipt"):
+        rec.close()
+    assert_terminal(rec)
+    assert not receipt_path(rec.log_path).exists()
     assert verify_log(rec.log_path, key(rec)) == ([], [])
