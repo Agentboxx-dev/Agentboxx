@@ -180,6 +180,7 @@ class Recorder:
         )
 
         self.contract_verdict: ContractVerdict | None = None
+        self._budget_exceeded: dict[str, Any] | None = None
         self.start_wall_clock = time.monotonic()
         self.cumulative_duration_ms = 0
 
@@ -267,6 +268,7 @@ class Recorder:
         Returns:
             dict[str, Any]: Observation dict and any loop detection signals.
         """
+        duration_ms = max(int(duration_ms), 0)
         self.step_index += 1
 
         command, stdout, stderr, redactions = self._redactor.redact_all(
@@ -492,13 +494,19 @@ class Recorder:
         return extra_counts
 
     def _enforce_contract_budgets(self):
-        if self.contract and not self.closed:
-            if self.contract.check_step_budget(self.step_index):
-                self.close(reason="contract_budget_exceeded:max_steps")
-            elif self.contract.check_deadline_budget(
-                time.monotonic() - self.start_wall_clock
-            ):
-                self.close(reason="contract_budget_exceeded:deadline_s")
+        if self.contract is None:
+            return
+        with self._condition:
+            if self.closed:
+                return
+            violation = self.contract.check_budgets(
+                self.step_index,
+                self.cumulative_duration_ms / 1000.0,
+                time.monotonic() - self.start_wall_clock,
+            )
+            if violation:
+                self._budget_exceeded = violation
+                self.close(reason=f"contract_budget_exceeded:{violation['limit']}")
 
     @_recording
     def run(
@@ -541,6 +549,8 @@ class Recorder:
             obs = run_command(command, self.workspace, timeout_s)
 
         sbx = obs.pop("sandbox", None)
+        if "duration_ms" in obs:
+            obs["duration_ms"] = max(int(obs["duration_ms"]), 0)
 
         extra_counts = self._redact_observation(obs)
         thought, t_counts = self._redactor.redact(thought)
@@ -874,6 +884,7 @@ class Recorder:
                 cumulative_duration_s=cumulative_duration_s,
                 elapsed_wall_clock_s=elapsed_wall_s,
                 sandbox=self.sandbox,
+                budget_exceeded=self._budget_exceeded,
             )
 
             self.writer.append(

@@ -1,8 +1,57 @@
 """Contract checks distinguish recorded actions from refused commands."""
 
+import json
+from pathlib import Path
+from unittest.mock import Mock
+
+import jsonschema
 import pytest
 
-from agentbox import TaskContract
+from agentbox import Recorder, RecorderClosedError, TaskContract
+from agentbox.executor import build_observation
+from agentbox.signer import (
+    generate_ed25519_keypair, manifest_path, receipt_path, verify_log, verify_receipt,
+)
+from agentbox.streaming import Capture
+
+
+DOCS = Path(__file__).resolve().parents[1] / "docs"
+
+
+def recorder(tmp_path, **kwargs):
+    private, _ = generate_ed25519_keypair(tmp_path / "private", tmp_path / "public")
+    return Recorder(
+        "case", workspace=str(tmp_path / "work"), log_dir=str(tmp_path),
+        key_path=tmp_path / "key", ed25519_key_path=private, require_receipt=True, **kwargs,
+    )
+
+
+def signed_stop(rec, limit, steps, actual):
+    path = rec.log_path
+    reason = f"contract_budget_exceeded:{limit}"
+    assert rec.closed and rec.close_reason == reason
+    rec.close("again")
+    key = bytes.fromhex((path.parent / "key").read_text())
+    assert verify_log(path, key) == ([], [])
+    assert verify_receipt(path, receipt_path(path), path.parent / "public")[0] == []
+    schema = jsonschema.Draft202012Validator(json.loads((DOCS / "schema.json").read_bytes()))
+    records = [json.loads(line) for line in path.read_bytes().splitlines()]
+    for record in records:
+        schema.validate(record)
+    manifest = json.loads(manifest_path(path).read_bytes())
+    jsonschema.validate(manifest, json.loads((DOCS / "manifest.schema.json").read_bytes()))
+    events = [r["event"] for r in records]
+    kinds = [e["event_type"] for e in events]
+    assert kinds[-2:] == ["contract.verdict", "session.end"]
+    assert kinds.count("session.end") == kinds.count("contract.verdict") == 1
+    verdict = events[-2]["data"]
+    assert verdict["passed"] is False
+    assert verdict["budget_exceeded"] == {
+        "limit": limit, "budget": getattr(rec.contract, limit), "actual": actual,
+    }
+    assert events[-1]["data"]["reason"] == reason
+    assert events[-1]["data"]["steps"] == rec.step_index == steps
+    return kinds[1:-2]
 
 
 @pytest.mark.parametrize("limit", ["max_steps", "max_duration_s", "deadline_s"])
@@ -23,3 +72,37 @@ def test_budget_order_and_submillisecond_overrun():
     assert contract.check_budgets(2, 2, 2)["limit"] == "max_steps"
     assert contract.check_budgets(1, 2, 2)["limit"] == "max_duration_s"
     assert contract.check_budgets(1, 1, 1.0001)["actual"] > 1
+
+
+@pytest.mark.parametrize("source", ["step", "tool.call", "sandbox"])
+def test_record_real_overrun_then_stop(tmp_path, source):
+    backend = Mock()
+    backend.describe.return_value = {"backend": "test"}
+    rec = recorder(tmp_path, contract=TaskContract(max_duration_s=0.1), sandbox=backend)
+    rec.record_step(command="prior", duration_ms=60)
+    assert not rec.closed
+    if source == "step":
+        rec.record_step(command="completed", duration_ms=90)
+    elif source == "tool.call":
+        rec.record_tool_call(tool_name="lookup", tool_source="test", duration_ms=90)
+    else:
+        backend.run.return_value = build_observation(
+            "example", 0, Capture(), Capture(), False, False, rec.workspace, 90
+        )
+        rec.run("example")
+    assert rec.closed
+    with pytest.raises(RecorderClosedError):
+        rec.run("late")
+    assert backend.run.call_count == (1 if source == "sandbox" else 0)
+    backend.stop.assert_called_once()
+    assert signed_stop(rec, "max_duration_s", 2, 0.15) == [
+        "step", "tool.call" if source == "tool.call" else "step",
+    ]
+
+
+def test_negative_callback_duration_cannot_restore_budget(tmp_path):
+    rec = recorder(tmp_path, contract=TaskContract(max_duration_s=0.1))
+    rec.record_step(command="first", duration_ms=90)
+    rec.record_step(command="second", duration_ms=-50)
+    rec.record_tool_call(tool_name="third", tool_source="test", duration_ms=20)
+    signed_stop(rec, "max_duration_s", 3, 0.11)
