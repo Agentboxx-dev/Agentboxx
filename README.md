@@ -277,6 +277,22 @@ rec.close("finished")
 
 The evaluation verdict (`contract.verdict`) is HMAC-signed and hash-chained into the flight log, and surfaced in `agentbox report` (text, JSON, and HTML).
 
+Before launching a command, `Recorder.run` checks the next step number,
+the accumulated action duration (`max_duration_s`) and the elapsed time since
+session start (`deadline_s`). Approval waits count toward the deadline.
+A run can finish successfully at its limit. If another command would exceed
+the step limit or no time remains, the recorder refuses it and closes.
+
+For example, with `max_steps=1`, the first command can run. A second call
+returns `blocked=True`, a `budget_exceeded` decision and a simulated observation
+with exit code 126. The signed verdict reports attempted step 2 and
+`session.end.steps` stays at 1. Further direct calls raise `RecorderClosedError`.
+
+An admitted command can finish over budget. The recorder saves its result
+and closes on an overrun. Use `timeout_s` to limit an individual command.
+`record_step` and `record_tool_call` describe completed work, so frameworks
+must enforce their own limits before starting external tools.
+
 ## What `agentbox verify` reports
 
 | Result | Exit code | Meaning |

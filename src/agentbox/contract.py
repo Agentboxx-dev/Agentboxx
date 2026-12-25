@@ -431,23 +431,40 @@ class TaskContract:
             }
         return None
 
-    def check_duration_budget(self, cumulative_duration_s: float) -> Optional[Dict[str, Any]]:
-        if self.max_duration_s is not None and cumulative_duration_s > self.max_duration_s:
-            return {
-                "limit": "max_duration_s",
-                "budget": self.max_duration_s,
-                "actual": round(cumulative_duration_s, 3),
-            }
-        return None
+    @staticmethod
+    def _time_budget(
+        limit: str, budget: float | None, actual: float, before_dispatch: bool,
+    ) -> Optional[Dict[str, Any]]:
+        if budget is None or actual < budget or (actual == budget and not before_dispatch):
+            return None
+        # Don't round a real overrun down to the limit (or an exact tie up).
+        rounded = round(actual, 3)
+        return {
+            "limit": limit,
+            "budget": budget,
+            "actual": rounded if rounded > budget and actual > budget else actual,
+        }
 
-    def check_deadline_budget(self, elapsed_wall_clock_s: float) -> Optional[Dict[str, Any]]:
-        if self.deadline_s is not None and elapsed_wall_clock_s > self.deadline_s:
-            return {
-                "limit": "deadline_s",
-                "budget": self.deadline_s,
-                "actual": round(elapsed_wall_clock_s, 3),
-            }
-        return None
+    def check_duration_budget(
+        self, cumulative_duration_s: float, *, before_dispatch: bool = False,
+    ) -> Optional[Dict[str, Any]]:
+        return self._time_budget("max_duration_s", self.max_duration_s, cumulative_duration_s, before_dispatch)
+
+    def check_deadline_budget(
+        self, elapsed_wall_clock_s: float, *, before_dispatch: bool = False,
+    ) -> Optional[Dict[str, Any]]:
+        return self._time_budget("deadline_s", self.deadline_s, elapsed_wall_clock_s, before_dispatch)
+
+    def check_budgets(
+        self, steps: int, cumulative_duration_s: float, elapsed_wall_clock_s: float,
+        *, before_dispatch: bool = False,
+    ) -> Optional[Dict[str, Any]]:
+        """Check recorded work, or the next command against the remaining allowance."""
+        return (
+            self.check_step_budget(steps + 1 if before_dispatch else steps)
+            or self.check_duration_budget(cumulative_duration_s, before_dispatch=before_dispatch)
+            or self.check_deadline_budget(elapsed_wall_clock_s, before_dispatch=before_dispatch)
+        )
 
     def evaluate(
         self,
@@ -457,11 +474,13 @@ class TaskContract:
         elapsed_wall_clock_s: float = 0.0,
         sandbox: Any = None,
         allow_unsafe_host_exec: bool = False,
+        *,
+        budget_exceeded: Optional[Dict[str, Any]] = None,
     ) -> ContractVerdict:
-        budget_viol = (
-            self.check_step_budget(steps)
-            or self.check_duration_budget(cumulative_duration_s)
-            or self.check_deadline_budget(elapsed_wall_clock_s)
+        # A refused command has no step. Keep the triggering decision even if
+        # another limit is crossed while the recorder is closing.
+        budget_viol = budget_exceeded or self.check_budgets(
+            steps, cumulative_duration_s, elapsed_wall_clock_s
         )
 
         # Verify test integrity against recorded hashes
@@ -508,6 +527,8 @@ class TaskContract:
 
         if tampered_files:
             summary = f"Security violation: test suite files tampered ({len(tampered_files)} file(s))"
+        elif budget_viol and budget_viol["actual"] == budget_viol["budget"]:
+            summary = f"Budget exhausted: {budget_viol['limit']} ({budget_viol['actual']})"
         elif budget_viol:
             summary = f"Budget exceeded: {budget_viol['limit']} ({budget_viol['actual']} > {budget_viol['budget']})"
         elif not results:

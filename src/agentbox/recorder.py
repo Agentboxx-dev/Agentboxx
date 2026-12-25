@@ -180,6 +180,7 @@ class Recorder:
         )
 
         self.contract_verdict: ContractVerdict | None = None
+        self._budget_exceeded: dict[str, Any] | None = None
         self.start_wall_clock = time.monotonic()
         self.cumulative_duration_ms = 0
 
@@ -267,6 +268,7 @@ class Recorder:
         Returns:
             dict[str, Any]: Observation dict and any loop detection signals.
         """
+        duration_ms = max(int(duration_ms), 0)
         self.step_index += 1
 
         command, stdout, stderr, redactions = self._redactor.redact_all(
@@ -491,14 +493,49 @@ class Recorder:
 
         return extra_counts
 
-    def _enforce_contract_budgets(self):
-        if self.contract and not self.closed:
-            if self.contract.check_step_budget(self.step_index):
-                self.close(reason="contract_budget_exceeded:max_steps")
-            elif self.contract.check_deadline_budget(
-                time.monotonic() - self.start_wall_clock
-            ):
-                self.close(reason="contract_budget_exceeded:deadline_s")
+    def _enforce_contract_budgets(self, *, before_dispatch: bool = False) -> dict[str, Any] | None:
+        if self.contract is None:
+            return None
+        with self._condition:
+            if before_dispatch:
+                self._require_open()
+            elif self.closed:
+                return None
+            violation = self.contract.check_budgets(
+                self.step_index,
+                self.cumulative_duration_ms / 1000.0,
+                time.monotonic() - self.start_wall_clock,
+                before_dispatch=before_dispatch,
+            )
+            if violation:
+                self._budget_exceeded = violation
+                self.close(reason=f"contract_budget_exceeded:{violation['limit']}")
+            return violation
+
+    def _budget_refusal(self, command: str, violation: dict[str, Any]) -> dict[str, Any]:
+        """Return a simulated observation. Only the verdict and stop enter the log."""
+        command, redactions = self._redactor.redact(command)
+        limit = violation["limit"]
+        return {
+            "blocked": True,
+            "budget_exceeded": violation.copy(),
+            "signals": [],
+            "sandbox": None,
+            "observation": {
+                "command": command,
+                "command_fingerprint": fingerprint(command),
+                "exit_code": 126,
+                "timed_out": False,
+                "output_limit_exceeded": False,
+                "stdout": _make_stream_record(""),
+                "stderr": _make_stream_record(f"Contract budget exhausted ({limit})."),
+                "error_signature": f"ContractBudgetExceeded:{limit}",
+                "error_class": "ContractBudgetExceeded",
+                "workspace_hash": None,
+                "duration_ms": 0,
+                "redactions": redactions,
+            },
+        }
 
     @_recording
     def run(
@@ -525,6 +562,11 @@ class Recorder:
             dict[str, Any]: Contains 'observation', 'signals', and optional 'sandbox' metrics.
         """
         if self.policy is not None:
+            # Do not prompt an operator or consume a policy step for a command
+            # that is already outside the contract.
+            violation = self._enforce_contract_budgets(before_dispatch=True)
+            if violation:
+                return self._budget_refusal(command, violation)
             blocked = self._apply_policy(
                 command, thought, tool=tool, parent_step=parent_step, usage=usage
             )
@@ -534,13 +576,19 @@ class Recorder:
         # Commit dispatch only after approval. A close during that wait wins.
         with self._condition:
             self._require_open()
-            self.step_index += 1
+            violation = self._enforce_contract_budgets(before_dispatch=True)
+            if not violation:
+                self.step_index += 1
+        if violation:
+            return self._budget_refusal(command, violation)
         if self.sandbox:
             obs = self.sandbox.run(command, timeout_s)
         else:
             obs = run_command(command, self.workspace, timeout_s)
 
         sbx = obs.pop("sandbox", None)
+        if "duration_ms" in obs:
+            obs["duration_ms"] = max(int(obs["duration_ms"]), 0)
 
         extra_counts = self._redact_observation(obs)
         thought, t_counts = self._redactor.redact(thought)
@@ -704,6 +752,11 @@ class Recorder:
         )
 
         if approval == "approved":
+            # Keep the actual approval decision even if the wait used up the
+            # deadline. Only authorize execution while the contract permits it.
+            violation = self._enforce_contract_budgets(before_dispatch=True)
+            if violation:
+                return self._budget_refusal(command, violation)
             self.writer.append("policy.approved", event)
             return None
 
@@ -874,6 +927,7 @@ class Recorder:
                 cumulative_duration_s=cumulative_duration_s,
                 elapsed_wall_clock_s=elapsed_wall_s,
                 sandbox=self.sandbox,
+                budget_exceeded=self._budget_exceeded,
             )
 
             self.writer.append(
