@@ -149,6 +149,38 @@ def test_generated_manifest_matches_schema(tmp_path, recovered, with_receipt):
     jsonschema.Draft202012Validator(MANIFEST).validate(manifest)
 
 
+@pytest.fixture
+def manifest_shape():
+    """Synthetic schema input only. Never modify a signed manifest for these checks."""
+    return {
+        "payload": {"log": "case.ndjson", "records": 2, "final_hash": "0" * 64,
+                    "status": "interrupted"},
+        "sig": "0" * 64,
+    }
+
+
+@pytest.mark.parametrize("status", ["", "completed", "INTERRUPTED", None, False, 1, [], {}])
+def test_manifest_rejects_unsupported_status(manifest_shape, status):
+    manifest_shape["payload"]["status"] = status
+    assert not jsonschema.Draft202012Validator(MANIFEST).is_valid(manifest_shape)
+
+
+@pytest.mark.parametrize("field", ["payload", "sig", "log", "records", "final_hash"])
+def test_interrupted_manifest_requires_all_original_fields(manifest_shape, field):
+    obj = manifest_shape if field in manifest_shape else manifest_shape["payload"]
+    del obj[field]
+    assert not jsonschema.Draft202012Validator(MANIFEST).is_valid(manifest_shape)
+
+
+@pytest.mark.parametrize("outer", [True, False], ids=["envelope", "payload"])
+def test_interrupted_manifest_rejects_extra_fields(manifest_shape, outer):
+    if outer:
+        manifest_shape["status"] = "interrupted"
+    else:
+        manifest_shape["payload"]["recovered_at"] = 123
+    assert not jsonschema.Draft202012Validator(MANIFEST).is_valid(manifest_shape)
+
+
 def test_optional_fields_are_recorded(rich):
     records = _records(rich / "runs" / "rich.ndjson")
     steps = [r["event"]["data"] for r in records if r["event"]["event_type"] == "step"]
