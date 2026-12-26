@@ -622,12 +622,13 @@ def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="agentbox")
     p.add_argument("--version", action="version", version=f"agentbox {__version__}")
     sub = p.add_subparsers(dest="cmd", required=True)
+    key_help = "existing hex HMAC key file (default: ~/.agentbox/key)"
 
     v = sub.add_parser("verify", help="check a log for tampering")
     v.add_argument("logfile")
     v.add_argument("--receipt", "-r", default=None, help="path to .receipt.json")
     v.add_argument("--pubkey", "-p", default=None, help="Ed25519 public key file or hex string")
-    v.add_argument("--key", "-k", default=None, help="HMAC symmetric key file")
+    v.add_argument("--key", "-k", default=None, help=key_help)
     v.set_defaults(fn=cmd_verify)
 
     k = sub.add_parser("keygen", help="generate an Ed25519 keypair for run receipts")
@@ -662,7 +663,7 @@ def build_parser() -> argparse.ArgumentParser:
                      help="autoplay delay between steps (default: 1.0)")
     rp_.add_argument("--receipt", "-r", default=None, help="path to .receipt.json")
     rp_.add_argument("--pubkey", "-p", default=None, help="Ed25519 public key file or hex string")
-    rp_.add_argument("--key", "-k", default=None, help="HMAC symmetric key file")
+    rp_.add_argument("--key", "-k", default=None, help=key_help)
     rp_.set_defaults(fn=cmd_replay)
     
 
@@ -676,7 +677,8 @@ def build_parser() -> argparse.ArgumentParser:
                    help="Ed25519 public key to include (default: ~/.agentbox/ed25519.pub)")
     b.set_defaults(fn=cmd_bundle)
 
-    ls = sub.add_parser("list", help="list the logs in a directory (default: ./runs)")
+    ls = sub.add_parser("list", help="list the logs in a directory (default: ./runs)",
+                        description="Verification shows UNAVAILABLE without a usable ~/.agentbox/key.")
     ls.add_argument("directory", nargs="?", default="runs")
     ls.set_defaults(fn=cmd_list)
 
@@ -705,7 +707,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_recover = sub.add_parser("recover", help="seal a crashed or interrupted session log")
     p_recover.add_argument("logfile", help="path to the crashed .ndjson log")
-    p_recover.add_argument("--key", "-k", default=None, help="path to HMAC key file (default: ~/.agentbox/key)")
+    p_recover.add_argument("--key", "-k", default=None, help=key_help)
     p_recover.add_argument("--ed25519-key", default=None, help="path to Ed25519 private key for signing receipt")
     p_recover.add_argument("--reason", default="interrupted", help="reason for recovery (default: interrupted)")
     p_recover.set_defaults(fn=cmd_recover)
