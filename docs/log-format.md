@@ -183,6 +183,28 @@ receipt was generated and can differ from `recovered_at`. Successful
 verification confirms the integrity of the recovered evidence without
 establishing that the task finished.
 
+### Session status in reports
+
+`agentbox report` and the HTML viewer in evidence bundles describe events in
+the log. Run `agentbox verify` separately to check integrity. A report can
+describe recovery even when no manifest or verification key is available.
+
+JSON reports add `session.status` and `session.recovered_at`. Consumers that
+validate report keys strictly should allow both fields.
+
+| Recorded events | `session.status` | `session.recovered_at` | `session.ended_at` and `session.duration_s` |
+|---|---|---|---|
+| No terminal event | `open` | `null` | Both `null` |
+| `session.end` | `ended` | `null` | End timestamp and elapsed seconds when available |
+| `session.recovered` | `interrupted` | Recovery time in Unix seconds, or `null` if unknown | Both `null` |
+
+An open log can belong to a running session or a session that stopped without
+writing a terminal event. An ended session can have a failure reason.
+For interrupted sessions, `session.reason` holds the recorded recovery reason.
+The report uses `data.recovered_at` when available and falls back to the
+recovery event's `ts`. Text and HTML show recovery time in UTC. HTML also
+shows the start time in UTC so the two timestamps are directly comparable.
+
 ## Run receipts (Ed25519)
 
 For third-party verification without sharing symmetric secrets, Agentbox generates an asymmetric Ed25519 receipt when closing a session:

@@ -1,9 +1,14 @@
 """Tests for text, JSON, and self-contained HTML reports."""
+import gzip
 import json
 import re
+
+import pytest
+
 from agentbox import cli
 from agentbox.recorder import Recorder
 from agentbox.report import build_report_data, render_html, render_json, render_text
+from agentbox.signer import ChainWriter, load_or_create_key, manifest_path, recover_log, verify_log
 
 
 def test_report_distinguishes_requested_runtime_and_fallback():
@@ -111,6 +116,120 @@ def test_build_report_data_aggregates_correctly():
     assert data["summary"]["signals"] == 1
     assert data["summary"]["crashes"] == 1
     assert data["summary"]["total_redactions"] == 2
+
+
+@pytest.mark.parametrize("custom_reason", [None, 'host <restart> & "maintenance"'])
+def test_recovered_session_report_preserves_evidence(tmp_path, capsys, custom_reason):
+    path = tmp_path / "case.ndjson"
+    key = load_or_create_key(tmp_path / "key")
+    writer = ChainWriter(path, key)
+    writer.append("session.start", {"session_id": "case", "isolation": {"backend": "local"}})
+    options = {} if custom_reason is None else {"reason": custom_reason}
+    terminal, _, _ = recover_log(path, key, **options)
+    reason = custom_reason or "interrupted"
+    original = (path.read_bytes(), manifest_path(path).read_bytes())
+
+    assert cli.main(["report", path, "-f", "json"]) == cli.EXIT_OK
+    session = json.loads(capsys.readouterr().out)["session"]
+    assert session["reason"] == reason
+    assert session["status"] == "interrupted"
+    assert session["recovered_at"] == terminal["event"]["data"]["recovered_at"]
+    assert session["ended_at"] is None and session["duration_s"] is None
+    assert "verified" not in session
+
+    assert cli.main(["report", path]) == cli.EXIT_OK
+    text = capsys.readouterr().out
+    assert "Session status: interrupted" in text
+    assert f"Recovery reason: {reason}" in text
+    assert "Recovered at:" in text
+    assert "verified" not in text.lower()
+
+    assert cli.main(["report", path, "-f", "html"]) == cli.EXIT_OK
+    page = capsys.readouterr().out
+    assert "Session status: interrupted" in page
+    assert "Recovered at:" in page and "Recovery reason:" in page
+    if custom_reason:
+        assert 'host &lt;restart&gt; &amp; &quot;maintenance&quot;' in page
+        assert custom_reason not in page
+    assert "Nones" not in page and "verified" not in page.lower()
+    assert (path.read_bytes(), manifest_path(path).read_bytes()) == original
+    assert verify_log(path, key) == ([], [])
+
+
+def test_compressed_report_uses_event_time_only_as_recovery_time(tmp_path):
+    events = _sample_events()[:-1]
+    events.append({"event_type": "session.recovered", "ts": 1700000020, "data": {"reason": "restart"}})
+    path = tmp_path / "case.ndjson.gz"
+    with gzip.open(path, "wt", encoding="utf-8") as stream:
+        for event in events:
+            stream.write(json.dumps({"event": event}) + "\n")
+    output = tmp_path / "report.json"
+    assert cli.main(["report", path, "-f", "json", "-o", output]) == cli.EXIT_OK
+    session = json.loads(output.read_text(encoding="utf-8"))["session"]
+    assert session["status"] == "interrupted" and session["reason"] == "restart"
+    assert session["recovered_at"] == 1700000020
+    assert session["ended_at"] is None and session["duration_s"] is None
+
+
+@pytest.mark.parametrize("closed", [False, True], ids=["open", "ended"])
+def test_session_status_without_recovery(closed):
+    events = _sample_events()
+    data = build_report_data(events if closed else events[:-1])
+    session = data["session"]
+    status = "ended" if closed else "open"
+    assert session["status"] == status
+    assert session["recovered_at"] is None
+    assert session["reason"] == ("completed" if closed else None)
+    assert session["ended_at"] == (1700000005.0 if closed else None)
+    assert session["duration_s"] == (5.0 if closed else None)
+    for output in (render_text(data), render_html(data)):
+        assert f"Session status: {status}" in output
+        assert "Recovered at:" not in output and "Nones" not in output
+
+
+@pytest.mark.parametrize("fields,event_time,expected", [
+    ({"recovered_at": 1700000010.5}, 1700000020, 1700000010.5),
+    ({"recovered_at": 0}, 1700000020, 0),
+    ({}, 1700000020, 1700000020),
+    ({"recovered_at": None}, 1700000020, 1700000020),
+    ({"recovered_at": "unknown"}, 1700000020, 1700000020),
+    ("unavailable", 1700000020, 1700000020),
+    ({"recovered_at": True}, None, None),
+    ({"recovered_at": 10**30}, None, None),
+    ({}, None, None),
+])
+def test_recovery_time_is_independent_of_session_end(fields, event_time, expected):
+    events = _sample_events()[:-1]
+    events.append({"event_type": "session.recovered", "ts": event_time, "data": fields})
+    data = build_report_data(events)
+    session = json.loads(render_json(data))["session"]
+    assert session["status"] == "interrupted"
+    assert session["reason"] is None
+    assert session["recovered_at"] == expected
+    assert session["ended_at"] is None and session["duration_s"] is None
+    assert data["summary"]["total_steps"] == 2
+
+
+@pytest.mark.parametrize("timestamp,display", [
+    (None, "unknown"),
+    (0, "1970-01-01 00:00:00 UTC"),
+    (1700000020, "2023-11-14 22:13:40 UTC"),
+])
+def test_recovery_time_display_without_reason(timestamp, display):
+    data = build_report_data([{"event_type": "session.recovered", "ts": timestamp}])
+    for output in (render_text(data), render_html(data)):
+        assert "Recovery reason: unknown" in output
+        assert f"Recovered at: {display}" in output
+    assert 'class="card-val">unknown</div>' in render_html(data)
+
+
+def test_recovery_reason_is_safe_in_terminal_and_preserved_in_json():
+    reason = "restart\n\x1b[2Jmaintenance"
+    data = build_report_data([{"event_type": "session.recovered", "data": {"reason": reason}}])
+    text = render_text(data)
+    assert "\x1b" not in text
+    assert "restart\n" not in text
+    assert json.loads(render_json(data))["session"]["reason"] == reason
 
 
 def test_render_json_valid_and_complete():

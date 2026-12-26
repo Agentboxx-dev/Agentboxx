@@ -1,7 +1,7 @@
 """Report generation for agentbox runs: text, structured JSON, and self-contained HTML."""
 import html
 import json
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any, Dict, List
 
 from .replay import sanitize
@@ -16,14 +16,26 @@ def _paint(text: str, color: str, enabled: bool) -> str:
     return f"{color}{text}{_RESET}" if enabled else text
 
 
+def _timestamp(value: Any) -> datetime | None:
+    """Parse a numeric event time without treating a missing value as the epoch."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    try:
+        return datetime.fromtimestamp(value, timezone.utc)
+    except (OSError, OverflowError, ValueError):
+        return None
+
+
 def build_report_data(events: List[Dict[str, Any]]) -> Dict[str, Any]:
     """Aggregate raw log events into a clean structured dictionary."""
     session_info: Dict[str, Any] = {
         "session_id": "unknown",
         "isolation": {},
         "agent_id": None,
+        "status": "open",
         "started_at": None,
         "ended_at": None,
+        "recovered_at": None,
         "duration_s": None,
         "reason": None,
     }
@@ -55,8 +67,21 @@ def build_report_data(events: List[Dict[str, Any]]) -> Dict[str, Any]:
                 }
 
         elif etype == "session.end":
+            session_info["status"] = "ended"
             session_info["ended_at"] = ts
+            session_info["recovered_at"] = None
             session_info["reason"] = data.get("reason")
+
+        elif etype == "session.recovered":
+            # Recovery seals evidence later. It cannot tell us when execution stopped.
+            details = data if isinstance(data, dict) else {}
+            session_info["status"] = "interrupted"
+            session_info["ended_at"] = None
+            session_info["reason"] = details.get("reason")
+            session_info["recovered_at"] = next(
+                (t for t in (details.get("recovered_at"), ts) if _timestamp(t) is not None),
+                None,
+            )
 
         elif etype == "step":
             steps.append(data)
@@ -150,6 +175,21 @@ def _preview(value: Any, width: int) -> str:
     return sanitize(" ".join(as_text(value).split()))[:width]
 
 
+def _display_time(value: Any) -> str:
+    timestamp = _timestamp(value)
+    return timestamp.isoformat(sep=" ").replace("+00:00", " UTC") if timestamp else "unknown"
+
+
+def _session_summary(session: Dict[str, Any]) -> List[str]:
+    status = session.get("status", "unknown")
+    lines = [f"Session status: {status}"]
+    if status == "interrupted":
+        reason = " ".join(as_text(session.get("reason")).split()) or "unknown"
+        lines.append(f"Recovery reason: {reason}")
+        lines.append(f"Recovered at: {_display_time(session.get('recovered_at'))}")
+    return lines
+
+
 def render_text(data: Dict[str, Any], color: bool = False) -> str:
     """Render the human-readable terminal report matching standard cli format."""
     lines: List[str] = []
@@ -198,6 +238,8 @@ def render_text(data: Dict[str, Any], color: bool = False) -> str:
         lines.append(
             f"\n{len(steps)} steps, {len(signals)} signals"
         )
+
+    lines.extend(sanitize(line) for line in _session_summary(data.get("session", {})))
 
     for s in signals:
         line = (
@@ -406,13 +448,11 @@ def render_html(data: Dict[str, Any]) -> str:
     signals = data.get("signals", [])
     crashes = data.get("sandbox_crashes", [])
 
-    started_str = (
-        datetime.fromtimestamp(sess["started_at"]).strftime(
-            "%Y-%m-%d %H:%M:%S"
-        )
-        if sess.get("started_at")
-        else "unknown"
-    )
+    started_str = _display_time(sess.get("started_at"))
+    duration = sess.get("duration_s")
+    duration_str = f"{duration}s" if duration is not None else "unknown"
+    status_class = "signal-box" if sess.get("status") == "interrupted" else "subtitle"
+    status_text = "<br>".join(html.escape(line) for line in _session_summary(sess))
 
     iso = sess.get("isolation", {})
     backend_str = _isolation_label(iso)
@@ -448,6 +488,7 @@ def render_html(data: Dict[str, Any]) -> str:
             f'{(" &bull; Agent: " + html.escape(str(sess["agent_id"]))) if sess.get("agent_id") else ""}'
             f'</div>'
         ),
+        f'<div class="{status_class}">{status_text}</div>',
         "</header>",
         '<div class="cards">',
         (
@@ -479,7 +520,7 @@ def render_html(data: Dict[str, Any]) -> str:
         ),
         (
             f'<div class="card"><div class="card-label">Duration</div>'
-            f'<div class="card-val">{sess.get("duration_s", 0)}s</div></div>'
+            f'<div class="card-val">{html.escape(duration_str)}</div></div>'
         ),
         "</div>",
     ])
