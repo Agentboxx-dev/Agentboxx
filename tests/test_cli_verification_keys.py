@@ -1,4 +1,6 @@
 """Reader commands must never provision an HMAC key or change evidence on input errors."""
+import gzip
+import hashlib
 import os
 from pathlib import Path
 import subprocess
@@ -6,8 +8,9 @@ import sys
 
 import pytest
 
-from agentbox import cli
-from agentbox.signer import ChainWriter, load_or_create_key
+from agentbox import Recorder, cli
+from agentbox.bundle import create_bundle
+from agentbox.signer import ChainWriter, generate_ed25519_keypair, load_or_create_key
 
 
 @pytest.fixture
@@ -27,7 +30,10 @@ def log(tmp_path, monkeypatch):
 
 
 def inventory(root):
-    return {p.relative_to(root): p.read_bytes() if p.is_file() else None for p in root.rglob("*")}
+    return {
+        p.relative_to(root): hashlib.sha256(p.read_bytes()).digest() if p.is_file() else None
+        for p in root.rglob("*")
+    }
 
 
 def run_cli(tmp_path, *args):
@@ -96,3 +102,74 @@ def test_directory_and_unreadable_key(tmp_path, log, monkeypatch, capsys):
     assert cli.main(["verify", log, "-k", key]) == cli.EXIT_ERROR
     err = capsys.readouterr().err
     assert "HMAC key" in err and "private-error-detail" not in err
+
+
+@pytest.mark.parametrize("malformed", [False, True])
+def test_list_keeps_metadata_when_verification_is_unavailable(tmp_path, log, malformed):
+    if malformed:
+        key = tmp_path / "home" / ".agentbox" / "key"
+        key.parent.mkdir()
+        key.write_text("private-invalid-data")
+    (log.parent / "empty.ndjson").touch()
+    result = run_cli(tmp_path, "list", log.parent)
+    assert result.returncode == cli.EXIT_OK
+    assert "private-invalid-data" not in result.stdout + result.stderr
+    rows = {line.split()[0]: line.split() for line in result.stdout.splitlines()[1:]}
+    assert rows["recorded"][-2:] == ["1", "UNAVAILABLE"]
+    assert rows["empty"][-1] == "EMPTY"
+
+
+@pytest.mark.parametrize("kind", ["zip", "tar.gz", "gz"])
+def test_archive_key_errors_leave_no_temp_files(tmp_path, log, kind):
+    path = tmp_path / f"evidence.{kind}"
+    if kind == "gz":
+        path = log.with_suffix(".ndjson.gz")
+        path.write_bytes(gzip.compress(log.read_bytes()))
+    else:
+        create_bundle(log, output=path, fmt=kind)
+    result = run_cli(tmp_path, "verify", path)
+    assert result.returncode == cli.EXIT_ERROR
+    assert "HMAC key" in result.stderr
+    assert run_cli(tmp_path, "verify", path, "-k", tmp_path / "original").returncode == cli.EXIT_OK
+
+
+def test_receipt_modes_never_read_hmac_key(tmp_path, log, monkeypatch):
+    private, public = generate_ed25519_keypair(tmp_path / "private", tmp_path / "public")
+    with Recorder("public", log_dir=str(log.parent), workspace=str(tmp_path / "work"),
+                  key_path=tmp_path / "original", ed25519_key_path=private) as rec:
+        rec.record_step(command="example")
+    bundle = create_bundle(rec.log_path, output=tmp_path / "public.zip", pubkey_path=public)
+    monkeypatch.setattr(cli, "_read_hmac_key", lambda *args: pytest.fail("unexpected HMAC lookup"))
+    missing = tmp_path / "absent"
+    before = inventory(tmp_path)
+    assert cli.main(["verify", rec.log_path, "--pubkey", public, "-k", missing]) == cli.EXIT_OK
+    assert cli.main(["replay", rec.log_path, "--plain", "--pubkey", public, "-k", missing]) == cli.EXIT_OK
+    assert cli.main(["verify", bundle]) == cli.EXIT_OK
+    assert inventory(tmp_path) == before
+
+
+def test_existing_hex_and_wrong_key_verdicts(tmp_path, log):
+    original = tmp_path / "original"
+    formatted = tmp_path / "formatted"
+    formatted.write_text(bytes.fromhex(original.read_text()).hex(" ").upper() + "\n")
+    wrong = tmp_path / "wrong"
+    load_or_create_key(wrong)
+    before = inventory(tmp_path)
+    for command in (["verify", log], ["replay", log, "--plain"]):
+        assert cli.main([*command, "--key", formatted]) == cli.EXIT_OK
+        assert cli.main([*command, "--key", wrong]) == cli.EXIT_TAMPERED
+    assert cli.main(["recover", log, "--key", wrong]) == cli.EXIT_TAMPERED
+    assert inventory(tmp_path) == before
+
+
+def test_incomplete_recovery_requires_existing_key(tmp_path, log):
+    path = log.parent / "interrupted.ndjson"
+    key = tmp_path / "original"
+    writer = ChainWriter(path, load_or_create_key(key))
+    writer.append("session.start", {"session_id": "interrupted"})
+    before = inventory(tmp_path)
+    assert cli.main(["verify", path, "-k", key]) == cli.EXIT_INCOMPLETE
+    assert cli.main(["recover", path]) == cli.EXIT_ERROR
+    assert inventory(tmp_path) == before
+    assert cli.main(["recover", path, "-k", key]) == cli.EXIT_OK
+    assert cli.main(["verify", path, "-k", key]) == cli.EXIT_OK
