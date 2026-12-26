@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Reports distinguish open, ended and interrupted sessions. Recovered logs
+  show the recovery reason and time while execution end time and duration
+  remain unknown. JSON reports add [session status and recovery time](docs/log-format.md#session-status-in-reports).
 - The [manifest schema](docs/manifest.schema.json) now accepts the existing
   `"interrupted"` status from session recovery. Refresh cached schemas.
   Ordinary manifests still omit the field. Signed evidence is unchanged.
