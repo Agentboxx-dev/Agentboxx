@@ -18,17 +18,15 @@ class Tty(io.StringIO):
 @pytest.fixture(autouse=True)
 def _isolated(tmp_path, monkeypatch):
     """Tests never touch the real ~/.agentbox/key and never inherit NO_COLOR."""
-    key = load_or_create_key(tmp_path / "test-key")
-    real = cli.load_or_create_key
-    # Only the default key (~/.agentbox/key) is replaced; an explicit path still works.
-    monkeypatch.setattr(cli, "load_or_create_key", lambda path=None: key if path is None else real(path))
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    load_or_create_key()
     monkeypatch.delenv("NO_COLOR", raising=False)
     monkeypatch.delenv("TERM", raising=False)
 
 
 def _session(tmp_path, name="s", close=True, fail=False):
-    rec = Recorder(name, workspace=str(tmp_path / "ws"), log_dir=str(tmp_path / "runs"),
-                   key_path=tmp_path / "test-key")
+    rec = Recorder(name, workspace=str(tmp_path / "ws"), log_dir=str(tmp_path / "runs"))
     rec.run("false" if fail else "echo hi")
     rec.run("echo there")
     if close:
@@ -92,10 +90,8 @@ def test_verify_on_structurally_bad_record_reports_corruption(tmp_path, capsys):
 
 
 def test_typo_in_path_does_not_create_a_key(tmp_path, monkeypatch):
-    created = []
-    monkeypatch.setattr(cli, "load_or_create_key", lambda path=None: created.append(1))
+    monkeypatch.setattr(cli, "_read_hmac_key", lambda path=None: pytest.fail("unexpected key lookup"))
     cli.main(["verify", str(tmp_path / "nope.ndjson")])
-    assert created == []
 
 
 # verify keeps its documented exit codes
@@ -146,8 +142,7 @@ def test_report_respects_no_color(tmp_path, monkeypatch):
 
 
 def test_report_colors_warnings_yellow(tmp_path, monkeypatch):
-    rec = Recorder("loop", workspace=str(tmp_path / "ws"), log_dir=str(tmp_path / "runs"),
-                   key_path=tmp_path / "test-key")
+    rec = Recorder("loop", workspace=str(tmp_path / "ws"), log_dir=str(tmp_path / "runs"))
     for _ in range(4):
         rec.run("false")
     rec.close("done")
