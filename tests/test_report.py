@@ -1,4 +1,5 @@
 """Tests for text, JSON, and self-contained HTML reports."""
+import gzip
 import json
 import re
 
@@ -155,6 +156,21 @@ def test_recovered_session_report_preserves_evidence(tmp_path, capsys, custom_re
     assert verify_log(path, key) == ([], [])
 
 
+def test_compressed_report_uses_event_time_only_as_recovery_time(tmp_path):
+    events = _sample_events()[:-1]
+    events.append({"event_type": "session.recovered", "ts": 1700000020, "data": {"reason": "restart"}})
+    path = tmp_path / "case.ndjson.gz"
+    with gzip.open(path, "wt", encoding="utf-8") as stream:
+        for event in events:
+            stream.write(json.dumps({"event": event}) + "\n")
+    output = tmp_path / "report.json"
+    assert cli.main(["report", path, "-f", "json", "-o", output]) == cli.EXIT_OK
+    session = json.loads(output.read_text(encoding="utf-8"))["session"]
+    assert session["status"] == "interrupted" and session["reason"] == "restart"
+    assert session["recovered_at"] == 1700000020
+    assert session["ended_at"] is None and session["duration_s"] is None
+
+
 @pytest.mark.parametrize("closed", [False, True], ids=["open", "ended"])
 def test_session_status_without_recovery(closed):
     events = _sample_events()
@@ -177,6 +193,7 @@ def test_session_status_without_recovery(closed):
     ({}, 1700000020, 1700000020),
     ({"recovered_at": None}, 1700000020, 1700000020),
     ({"recovered_at": "unknown"}, 1700000020, 1700000020),
+    ("unavailable", 1700000020, 1700000020),
     ({"recovered_at": True}, None, None),
     ({"recovered_at": 10**30}, None, None),
     ({}, None, None),

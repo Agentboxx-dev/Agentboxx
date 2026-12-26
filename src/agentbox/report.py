@@ -74,11 +74,12 @@ def build_report_data(events: List[Dict[str, Any]]) -> Dict[str, Any]:
 
         elif etype == "session.recovered":
             # Recovery seals evidence later. It cannot tell us when execution stopped.
+            details = data if isinstance(data, dict) else {}
             session_info["status"] = "interrupted"
             session_info["ended_at"] = None
-            session_info["reason"] = data.get("reason")
+            session_info["reason"] = details.get("reason")
             session_info["recovered_at"] = next(
-                (t for t in (data.get("recovered_at"), ts) if _timestamp(t) is not None),
+                (t for t in (details.get("recovered_at"), ts) if _timestamp(t) is not None),
                 None,
             )
 

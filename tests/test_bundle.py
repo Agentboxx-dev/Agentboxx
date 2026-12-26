@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from agentbox.bundle import create_bundle, extract_bundle, is_bundle
-from agentbox.signer import load_or_create_key, verify_log
+from agentbox.signer import load_or_create_key, recover_log, verify_log
 
 
 GENESIS = "0" * 64
@@ -98,6 +98,19 @@ class TestIsBundle:
 # ── create_bundle ─────────────────────────────────────────────────
 
 class TestCreateBundle:
+    def test_recovered_viewer_describes_interruption_without_changing_evidence(self, tmp_path):
+        key = load_or_create_key(tmp_path / "key")
+        log = tmp_path / "interrupted.ndjson"
+        _write_log(log, key, events=[("session.start", {"session_id": "test"})], write_manifest=False)
+        recover_log(log, key, reason="restart <worker>")
+        original = log.read_bytes()
+        with zipfile.ZipFile(create_bundle(log, output=tmp_path / "case.zip")) as archive:
+            assert archive.read("audit.ndjson") == original
+            viewer = archive.read("viewer.html").decode("utf-8")
+        assert "Session status: interrupted" in viewer
+        assert "Recovery reason: restart &lt;worker&gt;" in viewer
+        assert "Recovered at:" in viewer and "Nones" not in viewer
+
     def test_creates_zip_with_expected_files(self, tmp_path):
         key = load_or_create_key(tmp_path / "key")
         log = tmp_path / "test.ndjson"
