@@ -54,7 +54,8 @@ The first record has `prev_hash = GENESIS`. Every later record has `prev_hash` e
 | `approval.requested` | A `SecurityPolicy` required approval and execution paused to request confirmation | `step_index`, `command`, `command_fingerprint`, `rule`, `reason`, `requested_at`, optional `timeout_s`, `thought`, `tool`, `metadata` |
 | `approval.decision` | Human operator or handler responded to the approval request | `approved`, `approver`, `rationale`, `decision_at`, `timed_out` |
 | `contract.verdict` | Before close, if contract configured | `passed`, `summary`, `assertions` (`name`, `kind`, `passed`, `details`), optional `budget_exceeded` |
-| `session.end` | Once, last, when closed | `reason`, `steps` |
+| `session.end` | Last event on recorder close | `reason`, `steps` |
+| `session.recovered` | Last event when recovery seals a log with no terminal event | `reason`, `status` (`"interrupted"`), `interrupted` (`true`), `recovered_at` |
 
 Commands, output and `thought` are redacted before they are hashed. `redactions` counts how many secrets were removed per pattern, never the values. `usage` holds token counts supplied by the caller; agentbox never computes them. A stream (`stdout`, `stderr`) holds `text` (the head and tail of the output), `total_bytes`, `truncated` and a `sha256` of the stored text.
 
@@ -162,6 +163,25 @@ a later sidecar write failed.
 
 `sig` is `hmac_sha256_hex(key, canon(payload))`. `records` is the `seq` of the last record and `final_hash` is its `hash`. The manifest sits next to the log, named by replacing `.ndjson` with `.manifest.json`.
 
+### Interrupted sessions
+
+An ordinary close omits `payload.status`. Recovery writes `"status": "interrupted"`
+inside the signed manifest payload. This is the only supported status value.
+Refresh cached copies of the [manifest schema](manifest.schema.json) to validate
+existing recovered manifests. Keep the signed files unchanged.
+
+`agentbox recover` checks the existing chain and appends a signed
+`session.recovered` event only if the log has no terminal event. The manifest
+count and final hash include that event. Its `reason` defaults to `interrupted`
+and can be set with `--reason`. The event's `ts` and `data.recovered_at` share
+the recovery host's clock reading in Unix seconds. The actual interruption
+time is unknown.
+
+When recovery has an Ed25519 private key, the receipt also includes
+`payload.status` set to `"interrupted"`. Its `closed_at` records when the
+receipt was generated and can differ from `recovered_at`. Successful
+verification confirms the integrity of the recovered evidence without
+establishing that the task finished.
 
 ## Run receipts (Ed25519)
 
@@ -232,13 +252,13 @@ Check the records first, then the manifest:
 
 1. For each line: it must parse as JSON with an `event`; `seq` must equal the expected number; `prev_hash` must equal the previous `hash` (or `GENESIS`); `hash` and `sig` must match the formulas above. Any failure is a **problem**.
 2. If the manifest exists: its `sig` must match, and `records` and `final_hash` must equal the last record's `seq` and `hash`. Otherwise add a **problem**.
-3. If there is no manifest and the last record is not `session.end`, the log is **incomplete**.
+3. A missing manifest makes HMAC verification **incomplete** even if the log ends in `session.end` or `session.recovered`.
 
 | Result | Meaning | Exit code of `agentbox verify` |
 |---|---|---|
-| Intact | No problems, and the log is closed | 0 |
+| Intact | No problems, and the log is sealed by close or recovery | 0 |
 | Tampered | One or more problems | 1 |
-| Incomplete | No problems, but never closed (a crash, a running session, or a removed tail) | 2 |
+| Incomplete | No integrity problems found, but required evidence such as the manifest is missing | 2 |
 | Bad input | Missing, unreadable or empty file, or an unusable HMAC key | 3 |
 
 ## Versioning
