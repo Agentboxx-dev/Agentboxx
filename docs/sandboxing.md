@@ -1,20 +1,25 @@
-# Zero-Trust Sandboxing & Hardware Isolation in Agentboxx
+# Container and Linux sandboxing in Agentboxx
 
-Autonomous agents executing untrusted code or arbitrary shell commands require runtime containment.
-Agentboxx provides a multi-tiered sandboxing model ranging from lightweight containerization to zero-trust user-space kernel virtualization.
+Both Docker backends launch containers. Neither creates a guest VM or guarantees
+hardware isolation. If your deployment requires a VM boundary, provision and
+verify it independently before running agent commands.
 
-## Sandbox Isolation Tiers
+## Docker runtime selection
 
-| Sandbox Tier | Class | Isolation Boundary | Kernel Model | Primary Use Case |
-|---|---|---|---|---|
-| **Standard Docker** | `DockerSandbox` | cgroups, namespaces, capabilities | Shared host Linux kernel | Local development, trusted scripts, CI |
-| **gVisor Zero-Trust** | `GVisorSandbox` | User-space Sentry kernel (`runsc`) | Dedicated user-space kernel | Multi-tenant SaaS, untrusted agent code, SOC 2 / HIPAA compliance |
-| **MicroVM Hypervisor**| `MicroVMSandbox` | Hypervisor / KVM hardware virtualization | Virtualized guest kernel | High-security enterprise environments |
+| Class | What Agentboxx requests |
+|---|---|
+| `DockerSandbox` | Docker's default runtime with resource limits and dropped capabilities. |
+| `GVisorSandbox` | A named Docker runtime, normally `runsc` for gVisor's user-space kernel. |
 
-## How gVisor (`runsc`) Works
+`MicroVMSandbox` is a deprecated compatibility name for `GVisorSandbox`.
+The launch path is identical. Replace the old class name with `GVisorSandbox`
+if a container meets your requirements.
 
-Standard Docker containers share the host operating system kernel. A kernel vulnerability allows code inside the container to compromise the entire host.
-Under `GVisorSandbox`, every system call made by the agent is intercepted by **gVisor Sentry** in user-space, so the container never directly talks to the host Linux kernel.
+Configure Docker to use `runsc` before starting the sandbox. By default, a
+missing runtime or a reported mismatch stops startup. Only enable
+`fallback_to_docker=True` if Docker's default runtime is acceptable. When
+the availability check fails, this option emits a warning and omits
+`--runtime`. A failed launch is never retried with weaker settings.
 
 ## Python API Usage
 
@@ -29,11 +34,17 @@ sandbox = GVisorSandbox(
     require_gvisor=True,
 )
 
-rec = Recorder('session-1', workspace='./workspace', sandbox=sandbox)
-rec.run('echo hello')
-rec.close()
+with Recorder('session-1', workspace='./workspace', sandbox=sandbox) as rec:
+    sandbox.start()
+    rec.run('echo hello')
 ```
 
+The recorder closes the sandbox on exit. The example records the request at
+session start and Docker's reported runtime on the command step. If inspection
+fails, startup can still succeed with an unknown runtime. Check
+`sandbox.describe()["runtime_status"]` before running commands if your policy
+requires inspection. A runtime name alone cannot establish how the daemon is
+configured. See the [log format](log-format.md#container-runtime-evidence).
 
 ## Optional daemonless Linux backend (experimental)
 

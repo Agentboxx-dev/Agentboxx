@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Deprecated `MicroVMSandbox`, which uses the same Docker launch path as `GVisorSandbox`.
+  New logs distinguish requested and inspected runtimes and identify fallback.
+  Update filters using the [runtime evidence fields](docs/log-format.md#container-runtime-evidence).
+  Historical signed logs remain unchanged.
+
 ## [0.5.0] - 2026-12-24
 
 ### Added
@@ -73,10 +80,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [0.4.0] - 2026-11-26
 
 ### Added
-- **gVisor Zero-Trust & MicroVM Sandboxing** (`gvisor_backend.py`, [#103](https://github.com/Agentboxx-dev/Agentboxx/issues/103)):
+- **gVisor container sandboxing** (`gvisor_backend.py`, [#103](https://github.com/Agentboxx-dev/Agentboxx/issues/103)):
   - Added `GVisorSandbox` (`runsc` user-space kernel isolation), `MicroVMSandbox`, `gvisor_available()`, and `GVisorNotAvailable`.
   - Configurable `require_gvisor=True` strict mode and `fallback_to_docker=True` dev fallback with warnings.
-  - Cryptographic isolation attestation recorded in signed `session.start` events, plus `docs/sandboxing.md`.
+  - Recorded the sandbox description in signed `session.start` events. The historical `microvm` label did not establish VM isolation.
 - **Pre-execution SecurityPolicy Engine** (`policy.py`, [#95](https://github.com/Agentboxx-dev/Agentboxx/issues/95)): allow/deny/ask command policy evaluation before execution.
 - **Human-in-the-Loop (HITL) Approvals** (`approval.py`, [#96](https://github.com/Agentboxx-dev/Agentboxx/issues/96)):
   - Interactive terminal (`InteractiveApprover`) and programmatic (`CallbackApprover`) confirmation workflows with signed `approval.requested` / `approval.decision` audit records.

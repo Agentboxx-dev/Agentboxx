@@ -58,6 +58,25 @@ The first record has `prev_hash = GENESIS`. Every later record has `prev_hash` e
 
 Commands, output and `thought` are redacted before they are hashed. `redactions` counts how many secrets were removed per pattern, never the values. `usage` holds token counts supplied by the caller; agentbox never computes them. A stream (`stdout`, `stderr`) holds `text` (the head and tail of the output), `total_bytes`, `truncated` and a `sha256` of the stored text.
 
+### Container runtime evidence
+
+For `GVisorSandbox` and its deprecated name `MicroVMSandbox`, `session.start.data.isolation`
+describes the sandbox at recorder creation. Before launch, `runtime_status` is
+`requested` and `runtime` equals `requested_runtime`. Each executed command's
+`step.data.isolation` records the launch snapshot without changing the start event.
+
+* `inspected` means Docker reported `runtime` in the container's `HostConfig.Runtime`.
+* `unknown` means inspection was unavailable or inconclusive. The runtime is null.
+* `fallback: true` means Docker selected its default runtime after explicit opt-in.
+  The backend is `docker` for fallback, unknown or custom runtimes. The named
+  runtimes `runsc` and `gvisor` use `gvisor` when explicitly selected.
+
+For new filters, check the step's `runtime_status`, `runtime` and `fallback`.
+Treat historical `backend: microvm` as a legacy label with unconfirmed isolation.
+Keep original signed records unchanged. The legacy `virtualized` flag refers to
+the user-space kernel classification. Signatures protect recorded metadata
+and do not attest a guest kernel, hardware boundary or runtime binary.
+
 ### Contract stops
 
 A budget refusal produces a failed `contract.verdict` followed by
