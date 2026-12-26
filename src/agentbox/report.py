@@ -385,6 +385,20 @@ def _html_tool_card(t: Dict[str, Any]) -> str:
     )
 
 
+def _isolation_label(iso: Dict[str, Any]) -> str:
+    backend = iso.get("backend", "local")
+    if backend == "microvm":
+        return "legacy microvm label (isolation unconfirmed)"
+    status = iso.get("runtime_status")
+    if status == "requested":
+        return f"{backend} requested ({iso.get('requested_runtime')})"
+    if status in ("inspected", "unknown"):
+        fallback = " fallback" if iso.get("fallback") else ""
+        runtime = iso.get("runtime") if status == "inspected" else "runtime unknown"
+        return f"{backend}{fallback} ({runtime})"
+    return backend
+
+
 def render_html(data: Dict[str, Any]) -> str:
     """Render a single, completely self-contained HTML report with zero external assets."""
     sess = data.get("session", {})
@@ -401,7 +415,14 @@ def render_html(data: Dict[str, Any]) -> str:
     )
 
     iso = sess.get("isolation", {})
-    backend_str = iso.get("backend", "local")
+    backend_str = _isolation_label(iso)
+    observed = {
+        _isolation_label(step["isolation"])
+        for step in data.get("steps", [])
+        if isinstance(step.get("isolation"), dict) and step["isolation"].get("runtime_status")
+    }
+    if observed and observed != {backend_str}:
+        backend_str += " / executed with " + ", ".join(sorted(observed))
 
     if iso.get("image"):
         backend_str += f" ({iso.get('image')})"
