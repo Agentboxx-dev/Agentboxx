@@ -174,6 +174,21 @@ def _preview(value: Any, width: int) -> str:
     return sanitize(" ".join(as_text(value).split()))[:width]
 
 
+def _display_time(value: Any) -> str:
+    timestamp = _timestamp(value)
+    return timestamp.isoformat(sep=" ").replace("+00:00", " UTC") if timestamp else "unknown"
+
+
+def _session_summary(session: Dict[str, Any]) -> List[str]:
+    status = session.get("status", "unknown")
+    lines = [f"Session status: {status}"]
+    if status == "interrupted":
+        reason = " ".join(as_text(session.get("reason")).split()) or "unknown"
+        lines.append(f"Recovery reason: {reason}")
+        lines.append(f"Recovered at: {_display_time(session.get('recovered_at'))}")
+    return lines
+
+
 def render_text(data: Dict[str, Any], color: bool = False) -> str:
     """Render the human-readable terminal report matching standard cli format."""
     lines: List[str] = []
@@ -222,6 +237,8 @@ def render_text(data: Dict[str, Any], color: bool = False) -> str:
         lines.append(
             f"\n{len(steps)} steps, {len(signals)} signals"
         )
+
+    lines.extend(sanitize(line) for line in _session_summary(data.get("session", {})))
 
     for s in signals:
         line = (
@@ -430,13 +447,11 @@ def render_html(data: Dict[str, Any]) -> str:
     signals = data.get("signals", [])
     crashes = data.get("sandbox_crashes", [])
 
-    started_str = (
-        datetime.fromtimestamp(sess["started_at"]).strftime(
-            "%Y-%m-%d %H:%M:%S"
-        )
-        if sess.get("started_at")
-        else "unknown"
-    )
+    started_str = _display_time(sess.get("started_at"))
+    duration = sess.get("duration_s")
+    duration_str = f"{duration}s" if duration is not None else "unknown"
+    status_class = "signal-box" if sess.get("status") == "interrupted" else "subtitle"
+    status_text = "<br>".join(html.escape(line) for line in _session_summary(sess))
 
     iso = sess.get("isolation", {})
     backend_str = _isolation_label(iso)
@@ -472,6 +487,7 @@ def render_html(data: Dict[str, Any]) -> str:
             f'{(" &bull; Agent: " + html.escape(str(sess["agent_id"]))) if sess.get("agent_id") else ""}'
             f'</div>'
         ),
+        f'<div class="{status_class}">{status_text}</div>',
         "</header>",
         '<div class="cards">',
         (
@@ -503,7 +519,7 @@ def render_html(data: Dict[str, Any]) -> str:
         ),
         (
             f'<div class="card"><div class="card-label">Duration</div>'
-            f'<div class="card-val">{sess.get("duration_s", 0)}s</div></div>'
+            f'<div class="card-val">{html.escape(duration_str)}</div></div>'
         ),
         "</div>",
     ])

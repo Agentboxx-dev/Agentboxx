@@ -193,6 +193,28 @@ def test_recovery_time_is_independent_of_session_end(fields, event_time, expecte
     assert data["summary"]["total_steps"] == 2
 
 
+@pytest.mark.parametrize("timestamp,display", [
+    (None, "unknown"),
+    (0, "1970-01-01 00:00:00 UTC"),
+    (1700000020, "2023-11-14 22:13:40 UTC"),
+])
+def test_recovery_time_display_without_reason(timestamp, display):
+    data = build_report_data([{"event_type": "session.recovered", "ts": timestamp}])
+    for output in (render_text(data), render_html(data)):
+        assert "Recovery reason: unknown" in output
+        assert f"Recovered at: {display}" in output
+    assert 'class="card-val">unknown</div>' in render_html(data)
+
+
+def test_recovery_reason_is_safe_in_terminal_and_preserved_in_json():
+    reason = "restart\n\x1b[2Jmaintenance"
+    data = build_report_data([{"event_type": "session.recovered", "data": {"reason": reason}}])
+    text = render_text(data)
+    assert "\x1b" not in text
+    assert "restart\n" not in text
+    assert json.loads(render_json(data))["session"]["reason"] == reason
+
+
 def test_render_json_valid_and_complete():
     events = _sample_events()
     data = build_report_data(events)
