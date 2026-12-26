@@ -13,6 +13,7 @@ from agentbox import (
     Recorder,
     gvisor_available,
 )
+from agentbox.docker_backend import docker_available
 from agentbox.signer import (
     ChainWriter,
     generate_ed25519_keypair,
@@ -296,3 +297,39 @@ def test_legacy_microvm_evidence_remains_readable(tmp_path):
     original = path.read_bytes()
     assert verify_log(path, key) == ([], [])
     assert path.read_bytes() == original
+
+
+@pytest.mark.parametrize("fallback", [True, False], ids=["fallback", "runsc"])
+def test_live_docker_runtime_matches_signed_step(tmp_path, monkeypatch, fallback):
+    if not docker_available():
+        pytest.skip("Docker unavailable")
+    if fallback:
+        monkeypatch.setattr("agentbox.gvisor_backend.gvisor_available", lambda runtime: False)
+    elif not gvisor_available():
+        pytest.skip("runsc unavailable")
+
+    ws = str(tmp_path / "ws")
+    sb = GVisorSandbox(ws, fallback_to_docker=fallback, resource_stats=False)
+    key = tmp_path / "key"
+    with Recorder("live", workspace=ws, sandbox=sb, log_dir=str(tmp_path / "runs"),
+                  key_path=key) as rec:
+        if fallback:
+            with pytest.warns(UserWarning, match="falling back"):
+                sb.start()
+        else:
+            sb.start()
+        actual = subprocess.run(
+            ["docker", "inspect", "--format", "{{.HostConfig.Runtime}}", sb.name],
+            capture_output=True, check=True, text=True, timeout=10,
+        ).stdout.strip()
+        assert rec.run("echo ready")["observation"]["exit_code"] == 0
+    assert not sb.started
+    assert verify_log(rec.log_path, load_or_create_key(key)) == ([], [])
+    events = [json.loads(line)["event"] for line in rec.log_path.read_bytes().splitlines()]
+    iso = next(e["data"]["isolation"] for e in events if e["event_type"] == "step")
+    assert iso["runtime_status"] == "inspected"
+    assert iso["runtime"] == actual
+    assert iso["fallback"] is fallback
+    assert iso["backend"] == ("docker" if fallback else "gvisor")
+    if not fallback:
+        assert actual == "runsc"
