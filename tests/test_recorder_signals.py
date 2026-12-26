@@ -198,6 +198,7 @@ def test_application_handler_can_unblock_busy_worker(tmp_path):
 
 def test_ignored_and_unavailable_signals_are_left_alone(tmp_path):
     child(tmp_path, """
+        signal.signal(signal.SIGINT, signal.default_int_handler)
         signal.signal(signal.SIGTERM, signal.SIG_IGN)
         before = handlers()
         with patch.object(signal, "signal", side_effect=ValueError) as install:
@@ -236,3 +237,38 @@ def test_default_sigterm_terminates_only_after_sealing(tmp_path):
         raise AssertionError("default termination was swallowed")
     """, expected=-signal.SIGTERM)
     assert_sealed(tmp_path, "term", "signal_sigterm")
+
+
+def test_failed_exit_deregistration_releases_closed_recorder(tmp_path):
+    child(tmp_path, """
+        rec = session("unregister")
+        ref = weakref.ref(rec)
+        with patch("atexit.unregister", side_effect=RuntimeError("unavailable")):
+            try:
+                rec.close()
+            except RuntimeError as error:
+                assert str(error) == "unavailable"
+            else:
+                raise AssertionError("cleanup failure was swallowed")
+        del rec
+        gc.collect()
+        assert ref() is None
+        assert handlers() == original
+    """)
+    assert_sealed(tmp_path, "unregister", "done")
+
+
+def test_failed_seal_still_forwards_and_closes_other_sessions(tmp_path):
+    child(tmp_path, """
+        calls = []
+        def previous(sig, frame):
+            calls.append(sig)
+        signal.signal(signal.SIGTERM, previous)
+        healthy, broken = session("healthy"), session("broken")
+        manifest_path(broken.log_path).mkdir()
+        signal.getsignal(signal.SIGTERM)(signal.SIGTERM, None)
+        assert calls == [signal.SIGTERM]
+        assert broken.closed and healthy.closed
+        assert handlers() == (original[0], previous)
+    """)
+    assert_sealed(tmp_path, "healthy", "signal_sigterm")
