@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The [manifest schema](docs/manifest.schema.json) now accepts the existing
+  `"interrupted"` status from session recovery. Refresh cached schemas.
+  Ordinary manifests still omit the field. Signed evidence is unchanged.
 - CLI verification, replay and recovery now read an existing HMAC key and
   return input error 3 when it is unavailable or malformed. `agentbox list`
   shows `UNAVAILABLE` for unverified sessions in that case. See the

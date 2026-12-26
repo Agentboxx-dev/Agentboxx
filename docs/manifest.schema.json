@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/Agentboxx-dev/Agentboxx/blob/main/docs/manifest.schema.json",
   "title": "agentbox closing manifest",
-  "description": "<session>.manifest.json, written when a session closes. See docs/log-format.md.",
+  "description": "<session>.manifest.json, written on session close or recovery. See docs/log-format.md.",
   "type": "object",
   "required": [
     "payload",
@@ -29,6 +29,10 @@
         "final_hash": {
           "type": "string",
           "pattern": "^[0-9a-f]{64}$"
+        },
+        "status": {
+          "description": "Recovery writes this field. A normal close omits it.",
+          "const": "interrupted"
         }
       }
     },
