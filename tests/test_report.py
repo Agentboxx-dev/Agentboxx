@@ -1,9 +1,13 @@
 """Tests for text, JSON, and self-contained HTML reports."""
 import json
 import re
+
+import pytest
+
 from agentbox import cli
 from agentbox.recorder import Recorder
 from agentbox.report import build_report_data, render_html, render_json, render_text
+from agentbox.signer import ChainWriter, load_or_create_key, manifest_path, recover_log, verify_log
 
 
 def test_report_distinguishes_requested_runtime_and_fallback():
@@ -111,6 +115,60 @@ def test_build_report_data_aggregates_correctly():
     assert data["summary"]["signals"] == 1
     assert data["summary"]["crashes"] == 1
     assert data["summary"]["total_redactions"] == 2
+
+
+@pytest.mark.parametrize("custom_reason", [None, 'host <restart> & "maintenance"'])
+def test_recovered_session_report_preserves_evidence(tmp_path, capsys, custom_reason):
+    path = tmp_path / "case.ndjson"
+    key = load_or_create_key(tmp_path / "key")
+    writer = ChainWriter(path, key)
+    writer.append("session.start", {"session_id": "case", "isolation": {"backend": "local"}})
+    options = {} if custom_reason is None else {"reason": custom_reason}
+    terminal, _, _ = recover_log(path, key, **options)
+    reason = custom_reason or "interrupted"
+    original = (path.read_bytes(), manifest_path(path).read_bytes())
+
+    assert cli.main(["report", path, "-f", "json"]) == cli.EXIT_OK
+    session = json.loads(capsys.readouterr().out)["session"]
+    assert session["reason"] == reason
+    assert session["status"] == "interrupted"
+    assert session["recovered_at"] == terminal["event"]["data"]["recovered_at"]
+    assert session["ended_at"] is None and session["duration_s"] is None
+    assert "verified" not in session
+
+    assert cli.main(["report", path]) == cli.EXIT_OK
+    text = capsys.readouterr().out
+    assert "Session status: interrupted" in text
+    assert f"Recovery reason: {reason}" in text
+    assert "Recovered at:" in text
+    assert "verified" not in text.lower()
+
+    assert cli.main(["report", path, "-f", "html"]) == cli.EXIT_OK
+    page = capsys.readouterr().out
+    assert "Session status: interrupted" in page
+    assert "Recovered at:" in page and "Recovery reason:" in page
+    if custom_reason:
+        assert 'host &lt;restart&gt; &amp; &quot;maintenance&quot;' in page
+        assert custom_reason not in page
+    assert "Nones" not in page and "verified" not in page.lower()
+    assert (path.read_bytes(), manifest_path(path).read_bytes()) == original
+    assert verify_log(path, key) == ([], [])
+
+
+@pytest.mark.parametrize("closed", [False, True], ids=["open", "ended"])
+def test_session_status_without_recovery(closed):
+    events = _sample_events()
+    data = build_report_data(events if closed else events[:-1])
+    session = data["session"]
+    status = "ended" if closed else "open"
+    assert session["status"] == status
+    assert session["recovered_at"] is None
+    assert session["reason"] == ("completed" if closed else None)
+    assert session["ended_at"] == (1700000005.0 if closed else None)
+    assert session["duration_s"] == (5.0 if closed else None)
+    for output in (render_text(data), render_html(data)):
+        assert f"Session status: {status}" in output
+        assert "Recovered at:" not in output and "Nones" not in output
 
 
 def test_render_json_valid_and_complete():
