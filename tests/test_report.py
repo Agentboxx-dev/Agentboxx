@@ -171,6 +171,28 @@ def test_session_status_without_recovery(closed):
         assert "Recovered at:" not in output and "Nones" not in output
 
 
+@pytest.mark.parametrize("fields,event_time,expected", [
+    ({"recovered_at": 1700000010.5}, 1700000020, 1700000010.5),
+    ({"recovered_at": 0}, 1700000020, 0),
+    ({}, 1700000020, 1700000020),
+    ({"recovered_at": None}, 1700000020, 1700000020),
+    ({"recovered_at": "unknown"}, 1700000020, 1700000020),
+    ({"recovered_at": True}, None, None),
+    ({"recovered_at": 10**30}, None, None),
+    ({}, None, None),
+])
+def test_recovery_time_is_independent_of_session_end(fields, event_time, expected):
+    events = _sample_events()[:-1]
+    events.append({"event_type": "session.recovered", "ts": event_time, "data": fields})
+    data = build_report_data(events)
+    session = json.loads(render_json(data))["session"]
+    assert session["status"] == "interrupted"
+    assert session["reason"] is None
+    assert session["recovered_at"] == expected
+    assert session["ended_at"] is None and session["duration_s"] is None
+    assert data["summary"]["total_steps"] == 2
+
+
 def test_render_json_valid_and_complete():
     events = _sample_events()
     data = build_report_data(events)

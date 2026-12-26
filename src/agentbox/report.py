@@ -1,7 +1,7 @@
 """Report generation for agentbox runs: text, structured JSON, and self-contained HTML."""
 import html
 import json
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any, Dict, List
 
 from .replay import sanitize
@@ -16,14 +16,26 @@ def _paint(text: str, color: str, enabled: bool) -> str:
     return f"{color}{text}{_RESET}" if enabled else text
 
 
+def _timestamp(value: Any) -> datetime | None:
+    """Parse a numeric event time without treating a missing value as the epoch."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    try:
+        return datetime.fromtimestamp(value, timezone.utc)
+    except (OSError, OverflowError, ValueError):
+        return None
+
+
 def build_report_data(events: List[Dict[str, Any]]) -> Dict[str, Any]:
     """Aggregate raw log events into a clean structured dictionary."""
     session_info: Dict[str, Any] = {
         "session_id": "unknown",
         "isolation": {},
         "agent_id": None,
+        "status": "open",
         "started_at": None,
         "ended_at": None,
+        "recovered_at": None,
         "duration_s": None,
         "reason": None,
     }
@@ -55,8 +67,20 @@ def build_report_data(events: List[Dict[str, Any]]) -> Dict[str, Any]:
                 }
 
         elif etype == "session.end":
+            session_info["status"] = "ended"
             session_info["ended_at"] = ts
+            session_info["recovered_at"] = None
             session_info["reason"] = data.get("reason")
+
+        elif etype == "session.recovered":
+            # Recovery seals evidence later. It cannot tell us when execution stopped.
+            session_info["status"] = "interrupted"
+            session_info["ended_at"] = None
+            session_info["reason"] = data.get("reason")
+            session_info["recovered_at"] = next(
+                (t for t in (data.get("recovered_at"), ts) if _timestamp(t) is not None),
+                None,
+            )
 
         elif etype == "step":
             steps.append(data)
