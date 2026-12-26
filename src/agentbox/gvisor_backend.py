@@ -16,6 +16,7 @@ from .docker_backend import (
     DockerSandbox,
     docker_available,
 )
+from .streaming import DEFAULT_MAX_STREAM_BYTES
 
 
 class GVisorNotAvailable(RuntimeError):
@@ -233,6 +234,17 @@ class GVisorSandbox(DockerSandbox):
             self.stop()
             raise GVisorNotAvailable("Docker reported a different runtime than the one requested.")
         self._start_event_watcher()
+
+    def run(
+        self,
+        cmd: str,
+        timeout_s: int = 60,
+        max_output_bytes: int = DEFAULT_MAX_STREAM_BYTES,
+    ) -> dict[str, Any]:
+        """Include this launch's runtime metadata in the signed step."""
+        obs = super().run(cmd, timeout_s, max_output_bytes)
+        obs["isolation"] = self.describe()
+        return obs
 
 
 class MicroVMSandbox(GVisorSandbox):

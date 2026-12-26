@@ -1,8 +1,10 @@
 """Unit and integration tests for the Docker gVisor backend."""
 import json
 import subprocess
+from pathlib import Path
 from unittest.mock import Mock
 
+import jsonschema
 import pytest
 from agentbox import (
     GVisorNotAvailable,
@@ -11,7 +13,15 @@ from agentbox import (
     Recorder,
     gvisor_available,
 )
-from agentbox.signer import load_or_create_key, verify_log
+from agentbox.signer import (
+    ChainWriter,
+    generate_ed25519_keypair,
+    load_or_create_key,
+    receipt_path,
+    verify_log,
+    verify_receipt,
+)
+from agentbox.streaming import Capture
 
 
 def test_gvisor_available_boolean_check():
@@ -153,6 +163,8 @@ def docker_runtime(monkeypatch):
         if argv[1] == "run":
             launches.append(argv)
         if argv[1] == "inspect":
+            if argv[3] == "{{json .State}}":
+                return subprocess.CompletedProcess(argv, 0, stdout='{"Running":true}')
             assert argv[3] == "{{.HostConfig.Runtime}}"
             return subprocess.CompletedProcess(argv, 0, stdout=inspect())
         return subprocess.CompletedProcess(argv, 0, stdout="")
@@ -226,3 +238,61 @@ def test_custom_runtime_does_not_claim_gvisor(tmp_path, docker_runtime):
     assert sb.describe()["runtime"] == "custom"
     assert sb.describe()["backend"] == "docker"
     sb.stop()
+
+
+@pytest.mark.parametrize("fallback,runtime,backend", [
+    (False, "runsc", "gvisor"),
+    (True, "runc", "docker"),
+    (False, None, "docker"),
+])
+def test_signed_runtime_evidence(tmp_path, docker_runtime, monkeypatch, fallback, runtime, backend):
+    available, inspect, _ = docker_runtime
+    available.return_value = not fallback
+    inspect.return_value = runtime or ""
+    monkeypatch.setattr("agentbox.docker_backend.run_streaming",
+                        lambda *args, **kwargs: (0, Capture(), Capture(), False, False))
+    ws = str(tmp_path / "ws")
+    with pytest.warns(DeprecationWarning):
+        sb = MicroVMSandbox(ws, fallback_to_docker=fallback, resource_stats=False)
+    private, public = generate_ed25519_keypair(tmp_path / "private", tmp_path / "public")
+    key = tmp_path / "key"
+    with Recorder("runtime", workspace=ws, sandbox=sb, log_dir=str(tmp_path / "runs"),
+                  key_path=key, ed25519_key_path=private) as rec:
+        original = rec.log_path.read_bytes()
+        if fallback:
+            with pytest.warns(UserWarning, match="falling back"):
+                sb.start()
+        else:
+            sb.start()
+        rec.run("echo ready")
+    assert not sb.started
+    assert original and rec.log_path.read_bytes().startswith(original)
+    records = [json.loads(line) for line in rec.log_path.read_bytes().splitlines()]
+    schema = Path(__file__).resolve().parents[1] / "docs" / "schema.json"
+    validator = jsonschema.Draft202012Validator(json.loads(schema.read_text(encoding="utf-8")))
+    for record in records:
+        validator.validate(record)
+    events = [record["event"] for record in records]
+    assert events[0]["data"]["isolation"]["runtime_status"] == "requested"
+    step = next(event["data"] for event in events if event["event_type"] == "step")
+    iso = step["isolation"]
+    assert iso["backend"] == backend
+    assert iso["runtime_status"] == ("inspected" if runtime else "unknown")
+    assert iso["runtime"] == runtime
+    assert iso["fallback"] is fallback
+    assert iso["requested_runtime"] == "runsc"
+    assert verify_log(rec.log_path, load_or_create_key(key)) == ([], [])
+    assert verify_receipt(rec.log_path, receipt_path(rec.log_path), public)[0] == []
+
+
+def test_legacy_microvm_evidence_remains_readable(tmp_path):
+    path = tmp_path / "legacy.ndjson"
+    key = load_or_create_key(tmp_path / "key")
+    writer = ChainWriter(path, key)
+    isolation = {"backend": "microvm", "runtime": "runsc", "virtualized": True}
+    writer.append("session.start", {"session_id": "legacy", "isolation": isolation})
+    writer.append("session.end", {"reason": "done", "steps": 0})
+    writer.write_manifest()
+    original = path.read_bytes()
+    assert verify_log(path, key) == ([], [])
+    assert path.read_bytes() == original
