@@ -2,7 +2,6 @@
 import atexit
 import hashlib
 import os
-import signal as _signal
 import time
 import warnings
 from functools import wraps
@@ -11,6 +10,7 @@ from threading import Condition, get_ident
 from typing import Any, Callable
 from weakref import WeakKeyDictionary
 
+from . import _recorder_signals
 from .contract import ContractVerdict, TaskContract
 from .executor import error_signature, fingerprint, run_command
 from .loop_detector import LoopConfig, LoopDetector
@@ -80,6 +80,21 @@ def _recording(method):
             self._finish_operation()
 
     return guarded
+
+
+class _ExitCleanup:
+    """Keep a live session reachable until close, independently of signals."""
+
+    def __init__(self, recorder):
+        self.recorder = recorder
+
+    def __call__(self):
+        recorder = self.recorder
+        if recorder is not None and not recorder.closed:
+            try:
+                recorder.close(reason="process_exit")
+            except Exception:
+                pass
 
 
 class Recorder:
@@ -208,7 +223,10 @@ class Recorder:
             start["contract"] = self.contract.to_dict()
 
         self.writer.append("session.start", start)
-        self._register_exit_handlers()
+        self._signal_handlers = []
+        self._atexit_cleanup = _ExitCleanup(self)
+        atexit.register(self._atexit_cleanup)
+        _recorder_signals.register(self)
 
     @property
     def closed(self) -> bool:
@@ -824,47 +842,30 @@ class Recorder:
             "policy": decision.to_dict(),
         }
 
-    def _register_exit_handlers(self) -> None:
-        """Register atexit and signal handlers (SIGTERM, SIGINT) to seal session on unexpected termination."""
-        def _cleanup():
-            if not self.closed:
-                try:
-                    self.close(reason="process_exit")
-                except Exception:
-                    pass
+    def _close_on_signal(self, reason, finished, terminating: bool) -> bool:
+        """Request close without waiting on an operation that may need this thread."""
+        with self._condition:
+            first = self._request_close(reason)
+            if self._owner is not None:
+                # Never reenter a write or terminate before sealing. A callable
+                # must run on the main thread and may itself unblock a worker.
+                if self._owner == get_ident() or terminating:
+                    self._deferred_signals.append(finished)
+                    return True
+                return False
+            if not first:
+                return False
+            self._owner = get_ident()
+        self._finish_operation()
+        return False
 
-        self._atexit_cleanup = _cleanup
-        atexit.register(_cleanup)
-
-        try:
-            for sig in (_signal.SIGINT, _signal.SIGTERM):
-                prev_h = _signal.getsignal(sig)
-
-                def _signal_handler(signum, frame, old_h=prev_h):
-                    def forward():
-                        if callable(old_h):
-                            old_h(signum, frame)
-                        elif old_h == _signal.SIG_DFL:
-                            _signal.signal(signum, _signal.SIG_DFL)
-                            os.kill(os.getpid(), signum)
-
-                    # Never interrupt a write with a second write or a default
-                    # termination handler. Forward once the owner has sealed.
-                    if self._owner == get_ident():
-                        self._deferred_signals.append(forward)
-                        self.close(reason=f"signal_{_signal.Signals(signum).name.lower()}")
-                        return
-                    if not self.closed:
-                        try:
-                            sig_name = _signal.Signals(signum).name.lower()
-                            self.close(reason=f"signal_{sig_name}")
-                        except Exception:
-                            pass
-                    forward()
-
-                _signal.signal(sig, _signal_handler)
-        except (ValueError, AttributeError, RuntimeError):
-            pass
+    def _request_close(self, reason):
+        if self.closed:
+            return False
+        self._close_reason = reason if reason is not None else "done"
+        self._callbacks.clear()
+        self._condition.notify_all()
+        return True
 
     def __enter__(self):
         return self
@@ -888,17 +889,14 @@ class Recorder:
             reason: Explanation of why the session finished.
         """
         with self._condition:
-            first = not self.closed
-            if first:
-                self._close_reason = reason if reason is not None else "done"
-                self._callbacks.clear()
-                self._condition.notify_all()
+            first = self._request_close(reason)
             if self._owner == get_ident():
                 # In particular, contract stops and reentrant approvals must
                 # let the active operation finish writing before sealing.
                 return
             if not first or self._owner is not None:
                 self._condition.wait_for(lambda: self._owner is None)
+                _recorder_signals.restore_idle()
                 if self._close_failures:
                     stages = ", ".join(self._close_failures)
                     raise RuntimeError(f"Recorder finalization failed during {stages}")
@@ -957,6 +955,8 @@ class Recorder:
                     self.sandbox.stop()
             except BaseException as error:
                 failures.append(("sandbox.stop", error))
+            self._atexit_cleanup.recorder = None
+            _recorder_signals.unregister(self)
             try:
                 atexit.unregister(self._atexit_cleanup)
             except BaseException as error:
