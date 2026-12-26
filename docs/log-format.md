@@ -113,6 +113,28 @@ rec.record_tool_call(tool_name="search_issues", tool_source="mcp:github",
 
 ## The closing manifest
 
+### Process shutdown and signals
+
+Use `with Recorder(...)` or call `close()` explicitly. On normal interpreter
+shutdown, the exit callback attempts to seal an open session with reason
+`process_exit`, even if the caller has dropped its last reference.
+
+Recorders created on the main thread share handlers for available, non-ignored
+`SIGINT` and `SIGTERM` signals. A delivered signal requests closure with reason
+`signal_sigint` or `signal_sigterm`. An earlier close reason takes precedence.
+The active operation finishes writing before its owner seals the log. An
+application handler runs once on the main thread and can unblock a busy worker.
+If the worker is still writing, wait for it to finish before verifying the log.
+
+The last main-thread close restores the previous handlers where Agentboxx
+still owns them. An application replacement stays installed. A worker close
+releases the session immediately. Call `close()` again on the main thread
+after joining the worker to restore idle handlers promptly. Sessions created
+on workers use exit cleanup only.
+
+Signal handling is best effort. A hard kill, abrupt interpreter exit or
+storage failure can leave incomplete evidence.
+
 ### If finalization fails
 
 The recorder evaluates the contract while the sandbox is available. If

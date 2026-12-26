@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Closed recorders no longer accumulate in process signal handlers. Overlapping
+  sessions share handlers and preserve application replacements. Open sessions
+  retain their normal [exit cleanup](docs/log-format.md#process-shutdown-and-signals).
 - Deprecated `MicroVMSandbox`, which uses the same Docker launch path as `GVisorSandbox`.
   New logs distinguish requested and inspected runtimes and identify fallback.
   Update filters using the [runtime evidence fields](docs/log-format.md#container-runtime-evidence).
