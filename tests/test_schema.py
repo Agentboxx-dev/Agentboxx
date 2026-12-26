@@ -10,7 +10,17 @@ import pytest
 
 from agentbox import Recorder
 from agentbox.executor import run_command
-from agentbox.signer import load_or_create_key, manifest_path, verify_log
+from agentbox.signer import (
+    ChainWriter,
+    generate_ed25519_keypair,
+    load_ed25519_private_key,
+    load_or_create_key,
+    manifest_path,
+    receipt_path,
+    recover_log,
+    verify_log,
+    verify_receipt,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 RECORD = json.loads((ROOT / "docs" / "schema.json").read_text())
@@ -92,6 +102,51 @@ def test_every_record_and_the_manifest_validate(rich):
     for r in records:
         validator.validate(r)
     jsonschema.Draft202012Validator(MANIFEST).validate(json.loads(manifest_path(path).read_text()))
+
+
+@pytest.mark.parametrize("recovered", [False, True], ids=["normal", "recovered"])
+@pytest.mark.parametrize("with_receipt", [False, True], ids=["hmac", "receipt"])
+def test_generated_manifest_matches_schema(tmp_path, recovered, with_receipt):
+    path = tmp_path / "session.ndjson"
+    key_path = tmp_path / "key"
+    key = load_or_create_key(key_path)
+    private = None
+    if with_receipt:
+        secret, public = generate_ed25519_keypair(tmp_path / "private", tmp_path / "public")
+        private = load_ed25519_private_key(secret)
+
+    writer = ChainWriter(path, key, ed25519_key=private)
+    writer.append("session.start", {"session_id": "session", "isolation": {"backend": "local"}})
+    if recovered:
+        recover_log(path, key, private)
+    else:
+        writer.append("session.end", {"reason": "done", "steps": 0})
+        writer.write_manifest()
+        writer.write_receipt()
+
+    records = _records(path)
+    terminal = records[-1]["event"]
+    assert terminal["event_type"] == ("session.recovered" if recovered else "session.end")
+    if recovered:
+        assert terminal["data"]["recovered_at"] == terminal["ts"]
+    manifest = json.loads(manifest_path(path).read_text(encoding="utf-8"))
+    payload = manifest["payload"]
+    assert payload["records"] == len(records)
+    assert payload["final_hash"] == records[-1]["hash"]
+    if recovered:
+        assert payload["status"] == "interrupted"
+    else:
+        assert "status" not in payload
+    assert verify_log(path, key) == ([], [])
+    assert _standalone(path, key_path) == 0
+    assert receipt_path(path).exists() == with_receipt
+    if with_receipt:
+        problems, receipt = verify_receipt(path, receipt_path(path), public)
+        assert not problems
+        assert receipt["record_count"] == payload["records"]
+        assert receipt["final_hash"] == payload["final_hash"]
+        assert receipt.get("status") == payload.get("status")
+    jsonschema.Draft202012Validator(MANIFEST).validate(manifest)
 
 
 def test_optional_fields_are_recorded(rich):
