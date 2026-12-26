@@ -842,14 +842,21 @@ class Recorder:
             "policy": decision.to_dict(),
         }
 
-    def _close_on_signal(self, reason, finished):
-        """Return True if the interrupted operation will forward after sealing."""
+    def _close_on_signal(self, reason, finished, terminating: bool) -> bool:
+        """Request close without waiting on an operation that may need this thread."""
         with self._condition:
-            if self._owner == get_ident():
-                self._deferred_signals.append(finished)
-                self._request_close(reason)
-                return True
-        self.close(reason)
+            first = self._request_close(reason)
+            if self._owner is not None:
+                # Never reenter a write or terminate before sealing. A callable
+                # must run on the main thread and may itself unblock a worker.
+                if self._owner == get_ident() or terminating:
+                    self._deferred_signals.append(finished)
+                    return True
+                return False
+            if not first:
+                return False
+            self._owner = get_ident()
+        self._finish_operation()
         return False
 
     def _request_close(self, reason):
@@ -889,6 +896,7 @@ class Recorder:
                 return
             if not first or self._owner is not None:
                 self._condition.wait_for(lambda: self._owner is None)
+                _recorder_signals.restore_idle()
                 if self._close_failures:
                     stages = ", ".join(self._close_failures)
                     raise RuntimeError(f"Recorder finalization failed during {stages}")

@@ -1,7 +1,7 @@
 """Main-thread signal ownership for open recorders."""
 import os
 import signal
-from threading import current_thread, main_thread
+from threading import Lock, current_thread, main_thread
 from weakref import ref
 
 
@@ -30,27 +30,31 @@ class _Dispatcher:
         reason = f"signal_{signal.Signals(signum).name.lower()}"
         # Snapshot before close removes entries. Each callback is local to this
         # delivery, even when a write is already in progress.
-        pending = 1
+        sessions = self.sessions.copy()
+        pending = len(sessions) + 1
+        lock = Lock()
+        terminating = self.previous == signal.SIG_DFL
 
         def finished():
             nonlocal pending
-            pending -= 1
-            if pending:
-                return
-            self.restore_if_idle()
+            with lock:
+                pending -= 1
+                if pending:
+                    return
+            restore_idle()
             if callable(self.previous):
                 self.previous(signum, frame)
-            elif self.previous == signal.SIG_DFL:
-                if signal.getsignal(signum) == signal.SIG_DFL:
+            elif terminating:
+                # The last owner may be a worker. Redelivery lets the main
+                # thread restore the default without changing a replacement.
+                current = signal.getsignal(signum)
+                if current == signal.SIG_DFL or (current is self and current_thread() is not main_thread()):
                     os.kill(os.getpid(), signum)
 
-        for reference in reversed(self.sessions.copy().values()):
+        for reference in reversed(sessions.values()):
             recorder = reference()
-            if recorder is None:
-                continue
-            pending += 1
             try:
-                if recorder._close_on_signal(reason, finished):
+                if recorder is not None and recorder._close_on_signal(reason, finished, terminating):
                     continue
             except Exception:
                 # A failed seal must not prevent the other sessions closing.
@@ -82,3 +86,16 @@ def unregister(recorder):
     for handler in handlers:
         handler.sessions.pop(id(recorder), None)
         handler.restore_if_idle()
+
+
+def restore_idle():
+    """Pick up any last release performed by a worker thread."""
+    if current_thread() is not main_thread():
+        return
+    for name in ("SIGINT", "SIGTERM"):
+        try:
+            handler = signal.getsignal(getattr(signal, name))
+            if isinstance(handler, _Dispatcher):
+                handler.restore_if_idle()
+        except _UNAVAILABLE:
+            continue

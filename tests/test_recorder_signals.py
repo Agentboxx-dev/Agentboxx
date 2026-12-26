@@ -140,3 +140,99 @@ def test_exit_keeps_unreferenced_open_session_alive(tmp_path):
         gc.collect()
     """)
     assert_sealed(tmp_path, "exit", "process_exit")
+
+
+def test_signal_forwards_once_after_both_sessions_seal(tmp_path):
+    child(tmp_path, """
+        calls = []
+        def previous(sig, frame):
+            assert all(manifest_path(r.log_path).exists() for r in (a, b))
+            calls.append((sig, frame))
+
+        signal.signal(signal.SIGTERM, previous)
+        a, b = session("a"), session("b")
+        append = a.writer.append
+        marker = object()
+        def interrupt(kind, data):
+            if kind == "step":
+                signal.getsignal(signal.SIGTERM)(signal.SIGTERM, marker)
+                assert calls == []
+            return append(kind, data)
+        a.writer.append = interrupt
+        a.record_step(command="example")
+        assert calls == [(signal.SIGTERM, marker)]
+        assert handlers() == (original[0], previous)
+    """)
+    for name in ("a", "b"):
+        assert_sealed(tmp_path, name, "signal_sigterm")
+
+
+def test_application_handler_can_unblock_busy_worker(tmp_path):
+    child(tmp_path, """
+        from threading import Event, current_thread, main_thread
+        entered, release = Event(), Event()
+        def previous(sig, frame):
+            assert current_thread() is main_thread()
+            assert rec.closed
+            release.set()
+
+        signal.signal(signal.SIGTERM, previous)
+        rec = session("busy")
+        append = rec.writer.append
+        def slow(kind, data):
+            if kind == "step":
+                entered.set()
+                assert release.wait(5)
+            return append(kind, data)
+        rec.writer.append = slow
+        with ThreadPoolExecutor(1) as pool:
+            work = pool.submit(rec.record_step, command="example")
+            assert entered.wait(5)
+            signal.getsignal(signal.SIGTERM)(signal.SIGTERM, None)
+            work.result(timeout=5)
+        rec.close()
+        assert handlers() == (original[0], previous)
+    """)
+    assert_sealed(tmp_path, "busy", "signal_sigterm")
+
+
+def test_ignored_and_unavailable_signals_are_left_alone(tmp_path):
+    child(tmp_path, """
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        before = handlers()
+        with patch.object(signal, "signal", side_effect=ValueError) as install:
+            with session("unsupported"):
+                assert handlers() == before
+            assert install.call_count == 1
+        with session("ignored"):
+            assert signal.getsignal(signal.SIGTERM) == signal.SIG_IGN
+        assert handlers() == before
+    """)
+    assert_sealed(tmp_path, "unsupported", "done")
+    assert_sealed(tmp_path, "ignored", "done")
+
+
+def test_interrupt_preserves_keyboard_interrupt(tmp_path):
+    child(tmp_path, """
+        signal.signal(signal.SIGINT, signal.default_int_handler)
+        rec = session("interrupt")
+        try:
+            signal.getsignal(signal.SIGINT)(signal.SIGINT, None)
+        except KeyboardInterrupt:
+            pass
+        else:
+            raise AssertionError("interrupt was swallowed")
+        assert signal.getsignal(signal.SIGINT) is signal.default_int_handler
+    """)
+    assert_sealed(tmp_path, "interrupt", "signal_sigint")
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX signal exit status")
+def test_default_sigterm_terminates_only_after_sealing(tmp_path):
+    child(tmp_path, """
+        signal.signal(signal.SIGTERM, signal.SIG_DFL)
+        rec = session("term")
+        signal.raise_signal(signal.SIGTERM)
+        raise AssertionError("default termination was swallowed")
+    """, expected=-signal.SIGTERM)
+    assert_sealed(tmp_path, "term", "signal_sigterm")
