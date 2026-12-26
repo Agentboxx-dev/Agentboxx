@@ -212,6 +212,22 @@ python examples/verify_standalone.py runs/example.ndjson --receipt runs/example.
 
 ## Verification
 
+For HMAC verification, `agentbox verify`, `replay` and `recover` read the original
+hexadecimal key from `~/.agentbox/key` or the file supplied with `--key`. They
+never create a key or its directory. An explicit path takes precedence even if
+unusable. The same rules apply to HMAC verification of compressed logs and
+evidence bundles. Ed25519 receipt verification skips HMAC key lookup entirely.
+
+If the key is missing, unreadable, empty or malformed, exit code 3 means the
+command could not verify the evidence. Supply the original key and rerun.
+A readable hexadecimal key that fails signature verification still gives
+exit code 1. Recovery checks the key and the existing chain before writing.
+
+`agentbox list` continues to show session metadata and exits successfully when
+the default key is unavailable. In that case `UNAVAILABLE` in the `VERIFIES`
+column means verification did not run. Empty and unreadable logs retain their
+own statuses.
+
 Check the records first, then the manifest:
 
 1. For each line: it must parse as JSON with an `event`; `seq` must equal the expected number; `prev_hash` must equal the previous `hash` (or `GENESIS`); `hash` and `sig` must match the formulas above. Any failure is a **problem**.
@@ -223,7 +239,7 @@ Check the records first, then the manifest:
 | Intact | No problems, and the log is closed | 0 |
 | Tampered | One or more problems | 1 |
 | Incomplete | No problems, but never closed (a crash, a running session, or a removed tail) | 2 |
-| Bad input | Missing or unreadable file or key | 3 |
+| Bad input | Missing, unreadable or empty file, or an unusable HMAC key | 3 |
 
 ## Versioning
 

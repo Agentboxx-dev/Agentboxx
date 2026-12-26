@@ -4,25 +4,21 @@ from pathlib import Path
 import pytest
 
 from agentbox import Recorder, cli
-from agentbox.signer import load_or_create_key
 
 
 @pytest.fixture(autouse=True)
 def _isolated(tmp_path, monkeypatch):
-    key = load_or_create_key(tmp_path / "test-key")
-    real = cli.load_or_create_key
-    monkeypatch.setattr(cli, "load_or_create_key", lambda path=None: key if path is None else real(path))
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
     monkeypatch.delenv("NO_COLOR", raising=False)
     monkeypatch.delenv("TERM", raising=False)
 
 
 def _make_log(tmp_path, name="test_session", close=True, with_signal=False):
-    key_path = tmp_path / "test-key"
     rec = Recorder(
         name,
         workspace=str(tmp_path / f"ws_{name}"),
         log_dir=str(tmp_path / "runs"),
-        key_path=key_path,
     )
     rec.run("echo step1")
     rec.run("echo step2")

@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- CLI verification, replay and recovery now read an existing HMAC key and
+  return input error 3 when it is unavailable or malformed. `agentbox list`
+  shows `UNAVAILABLE` for unverified sessions in that case. See the
+  [verification exit codes](docs/log-format.md#verification).
 - Closed recorders no longer accumulate in process signal handlers. Overlapping
   sessions share handlers and preserve application replacements. Open sessions
   retain their normal [exit cleanup](docs/log-format.md#process-shutdown-and-signals).

@@ -16,7 +16,6 @@ from .signer import (
     DEFAULT_ED25519_PUB_PATH,
     generate_ed25519_keypair,
     load_ed25519_private_key,
-    load_or_create_key,
     manifest_path,
     receipt_path,
     recover_log,
@@ -102,10 +101,27 @@ def _resolve_log_for_verification(path):
         yield dest, tmp
 
 
-def _run_verify(path, key=None):
+def _read_hmac_key(path=None) -> bytes:
+    """Read an existing key without provisioning one or exposing its contents."""
+    try:
+        source = Path(path) if path is not None else Path.home() / ".agentbox" / "key"
+        if not source.is_file():
+            raise CliError("HMAC key file missing or not a regular file. Supply the original key with --key.")
+        text = source.read_text(encoding="utf-8")
+    except (OSError, RuntimeError, ValueError):
+        raise CliError("Cannot read HMAC key file. Supply the original key with --key.") from None
+    try:
+        key = bytes.fromhex(text.strip())
+    except ValueError:
+        raise CliError("Invalid HMAC key file. Expected hexadecimal text.") from None
+    if not key:
+        raise CliError("Empty HMAC key file. Supply the original key with --key.")
+    return key
+
+
+def _run_verify(path, key: bytes):
     """Return (problems, incomplete). Raises CliError for missing, empty or unreadable files."""
-    _check_readable(path)                      # before the key lookup, so a typo creates no key
-    key = key if key is not None else load_or_create_key()
+    _check_readable(path)
     try:
         with _resolve_log_for_verification(path) as (target_path, _):
             return verify_log(target_path, key)
@@ -133,7 +149,7 @@ def _print_tool_call_summary(path) -> None:
         print(f"  {total} tool call{'s' if total != 1 else ''} recorded and verified"
               + (f" ({failed} failed)" if failed else "") + ".")
         
-def _verify_and_print(path, key=None) -> int:
+def _verify_and_print(path, key: bytes) -> int:
     problems, incomplete = _run_verify(path, key)
     if problems:
         print("LOG HAS BEEN TAMPERED WITH OR IS CORRUPT:")
@@ -262,14 +278,7 @@ def cmd_verify(args) -> int:
             _print_tool_call_summary(args.logfile)
             return EXIT_OK
 
-    # Standard HMAC verification mode
-    key = None
-    if getattr(args, "key", None):
-        p = Path(args.key)
-        if not p.exists():
-            raise CliError(f"HMAC key file not found: {args.key}")
-        key = bytes.fromhex(p.read_text().strip())
-    return _verify_and_print(args.logfile, key)
+    return _verify_and_print(args.logfile, _read_hmac_key(getattr(args, "key", None)))
 
 
 def cmd_keygen(args) -> int:
@@ -337,15 +346,6 @@ def _replay_verdict(args):
 
     receipt_file = getattr(args, "receipt", None)
     pubkey = getattr(args, "pubkey", None)
-    key = None
-    if getattr(args, "key", None):
-        kp = Path(args.key)
-        if not kp.exists():
-            raise CliError(f"HMAC key file not found: {args.key}")
-        try:
-            key = bytes.fromhex(kp.read_text().strip())
-        except ValueError:
-            raise CliError(f"HMAC key file is not valid hex: {args.key}")
 
     def check() -> "Verdict":
         if receipt_file or pubkey:
@@ -357,6 +357,7 @@ def _replay_verdict(args):
                 return Verdict(INCOMPLETE, [f"receipt file not found: {rf}"])
             problems, _ = verify_receipt(args.logfile, rf, pk)
             return Verdict(TAMPERED if problems else VERIFIED, list(problems))
+        key = _read_hmac_key(getattr(args, "key", None))
         problems, incomplete = _run_verify(args.logfile, key)
         if problems:
             return Verdict(TAMPERED, list(problems))
@@ -432,13 +433,20 @@ def cmd_list(args) -> int:
     if not logs:
         print(f"No logs found in {args.directory}")
         return EXIT_OK
-    key = load_or_create_key()
+    try:
+        key = _read_hmac_key()
+    except CliError:
+        key = None
     rows = []
     for path in logs:
         try:
             session, started, steps = _peek(path)
-            problems, incomplete = _run_verify(path, key)
-            status = "TAMPERED" if problems else "INCOMPLETE" if incomplete else "OK"
+            if key is None:
+                _check_readable(path)
+                status = "UNAVAILABLE"
+            else:
+                problems, incomplete = _run_verify(path, key)
+                status = "TAMPERED" if problems else "INCOMPLETE" if incomplete else "OK"
         except CliError:
             session, started, steps = path.stem, None, 0
             status = "EMPTY" if path.stat().st_size == 0 else "UNREADABLE"
@@ -483,7 +491,7 @@ def cmd_demo(args) -> int:
         print("--- agentbox report ---")
         cmd_report(argparse.Namespace(logfile=rec.log_path))
         print("\n--- agentbox verify ---")
-        code = _verify_and_print(rec.log_path, load_or_create_key(key_path))
+        code = _verify_and_print(rec.log_path, _read_hmac_key(key_path))
         print("\n(This ran in a temporary directory that is deleted when the command exits.)")
     return code if code != EXIT_OK else (EXIT_OK if out["reason"] == "final_answer" else 1)
 
@@ -614,12 +622,13 @@ def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="agentbox")
     p.add_argument("--version", action="version", version=f"agentbox {__version__}")
     sub = p.add_subparsers(dest="cmd", required=True)
+    key_help = "existing hex HMAC key file (default: ~/.agentbox/key)"
 
     v = sub.add_parser("verify", help="check a log for tampering")
     v.add_argument("logfile")
     v.add_argument("--receipt", "-r", default=None, help="path to .receipt.json")
     v.add_argument("--pubkey", "-p", default=None, help="Ed25519 public key file or hex string")
-    v.add_argument("--key", "-k", default=None, help="HMAC symmetric key file")
+    v.add_argument("--key", "-k", default=None, help=key_help)
     v.set_defaults(fn=cmd_verify)
 
     k = sub.add_parser("keygen", help="generate an Ed25519 keypair for run receipts")
@@ -654,7 +663,7 @@ def build_parser() -> argparse.ArgumentParser:
                      help="autoplay delay between steps (default: 1.0)")
     rp_.add_argument("--receipt", "-r", default=None, help="path to .receipt.json")
     rp_.add_argument("--pubkey", "-p", default=None, help="Ed25519 public key file or hex string")
-    rp_.add_argument("--key", "-k", default=None, help="HMAC symmetric key file")
+    rp_.add_argument("--key", "-k", default=None, help=key_help)
     rp_.set_defaults(fn=cmd_replay)
     
 
@@ -668,7 +677,8 @@ def build_parser() -> argparse.ArgumentParser:
                    help="Ed25519 public key to include (default: ~/.agentbox/ed25519.pub)")
     b.set_defaults(fn=cmd_bundle)
 
-    ls = sub.add_parser("list", help="list the logs in a directory (default: ./runs)")
+    ls = sub.add_parser("list", help="list the logs in a directory (default: ./runs)",
+                        description="Verification shows UNAVAILABLE without a usable ~/.agentbox/key.")
     ls.add_argument("directory", nargs="?", default="runs")
     ls.set_defaults(fn=cmd_list)
 
@@ -697,7 +707,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_recover = sub.add_parser("recover", help="seal a crashed or interrupted session log")
     p_recover.add_argument("logfile", help="path to the crashed .ndjson log")
-    p_recover.add_argument("--key", "-k", default=None, help="path to HMAC key file (default: ~/.agentbox/key)")
+    p_recover.add_argument("--key", "-k", default=None, help=key_help)
     p_recover.add_argument("--ed25519-key", default=None, help="path to Ed25519 private key for signing receipt")
     p_recover.add_argument("--reason", default="interrupted", help="reason for recovery (default: interrupted)")
     p_recover.set_defaults(fn=cmd_recover)
@@ -721,14 +731,7 @@ def cmd_recover(args) -> int:
     _check_readable(args.logfile)
     log_path = Path(args.logfile)
 
-    key = None
-    if getattr(args, "key", None):
-        kp = Path(args.key)
-        if not kp.exists():
-            raise CliError(f"HMAC key file not found: {args.key}")
-        key = bytes.fromhex(kp.read_text().strip())
-    else:
-        key = load_or_create_key()
+    key = _read_hmac_key(getattr(args, "key", None))
 
     # Pre-crash integrity verification
     problems = verify_file(log_path, key)
