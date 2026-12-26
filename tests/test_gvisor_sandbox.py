@@ -1,4 +1,4 @@
-"""Unit and integration tests for gVisor zero-trust sandbox backend (Issue #103)."""
+"""Unit and integration tests for the Docker gVisor backend."""
 import json
 
 import pytest
@@ -39,11 +39,12 @@ def test_gvisor_sandbox_descriptor():
 
 
 def test_microvm_sandbox_descriptor():
-    """Verify MicroVMSandbox.describe() attests to microvm backend."""
-    sb = MicroVMSandbox(workspace="./ws")
-    desc = sb.describe()
-    assert desc["backend"] == "microvm"
-    assert desc["virtualized"] is True
+    """The legacy public import selects the same container as GVisorSandbox."""
+    with pytest.warns(DeprecationWarning, match="does not create a VM"):
+        sb = MicroVMSandbox("./ws", memory="1g")
+    assert sb.describe() == GVisorSandbox("./ws", memory="1g").describe()
+    assert sb.describe()["backend"] == "gvisor"
+    assert sb.describe()["runtime"] == "runsc"
 
 
 def test_gvisor_not_available_raises_when_required(monkeypatch):

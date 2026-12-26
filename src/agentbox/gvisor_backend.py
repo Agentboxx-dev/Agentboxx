@@ -1,8 +1,4 @@
-"""gVisor (runsc) user-space kernel zero-trust sandbox backend (Issue #103).
-
-Provides hypervisor-like container isolation by virtualizing all system calls in user-space
-via gVisor (runsc), completely decoupling untrusted agent code from the host Linux kernel.
-"""
+"""Docker containers using a configured gVisor runtime (runsc)."""
 from __future__ import annotations
 
 import json
@@ -10,6 +6,7 @@ import os
 import shutil
 import subprocess
 import warnings
+from functools import wraps
 from typing import Any
 
 from .docker_backend import (
@@ -54,11 +51,7 @@ def gvisor_available(runtime: str = "runsc") -> bool:
 
 
 class GVisorSandbox(DockerSandbox):
-    """Zero-trust sandbox running under gVisor's virtualized user-space kernel (runsc).
-
-    Every system call executed by the agent is intercepted by gVisor Sentry in user space,
-    providing hardware-like isolation without raw host kernel attack surface.
-    """
+    """Request gVisor's user-space kernel through Docker's runtime selection."""
 
     def __init__(
         self,
@@ -108,7 +101,7 @@ class GVisorSandbox(DockerSandbox):
         self._active_runtime = runtime
 
     def describe(self) -> dict[str, Any]:
-        """Return cryptographic attestation descriptor of gVisor isolation level."""
+        """Describe the container configuration. This is no proof of a guest VM."""
         desc = super().describe()
         is_virtualized = self._active_runtime == self.runtime
         desc["backend"] = "gvisor" if is_virtualized else "docker"
@@ -212,9 +205,14 @@ class GVisorSandbox(DockerSandbox):
 
 
 class MicroVMSandbox(GVisorSandbox):
-    """Alias for hypervisor-level / microVM container isolation."""
+    """Deprecated compatibility name for GVisorSandbox. No guest VM is created."""
 
-    def describe(self) -> dict[str, Any]:
-        desc = super().describe()
-        desc["backend"] = "microvm"
-        return desc
+    @wraps(GVisorSandbox.__init__)
+    def __init__(self, *args, **kwargs):
+        warnings.warn(
+            "MicroVMSandbox is deprecated and does not create a VM. "
+            "Use GVisorSandbox for gVisor containers.",
+            DeprecationWarning,
+            stacklevel=2,
+        )
+        super().__init__(*args, **kwargs)
