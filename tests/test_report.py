@@ -6,6 +6,26 @@ from agentbox.recorder import Recorder
 from agentbox.report import build_report_data, render_html, render_json, render_text
 
 
+def test_report_distinguishes_requested_runtime_and_fallback():
+    events = _sample_events()
+    events[0]["data"]["isolation"] = {
+        "backend": "gvisor", "requested_runtime": "runsc", "runtime_status": "requested",
+    }
+    events[1]["data"]["isolation"] = {
+        "backend": "docker", "runtime": "runc", "runtime_status": "inspected", "fallback": True,
+    }
+    html = render_html(build_report_data(events))
+    assert "gvisor requested (runsc) / executed with docker fallback (runc)" in html
+
+
+def test_legacy_report_qualifies_label_without_changing_data():
+    events = _sample_events()
+    events[0]["data"]["isolation"] = {"backend": "microvm"}
+    data = build_report_data(events)
+    assert "legacy microvm label (isolation unconfirmed)" in render_html(data)
+    assert data["session"]["isolation"]["backend"] == "microvm"
+
+
 def _sample_events():
     return [
         {

@@ -32,7 +32,7 @@ Most agent tooling records what the agent *says* it did, from inside the agent's
 | **State-aware loop detection** | A repeated command only counts when the workspace did not change, which separates retrying from making progress. |
 | **Preset loop profiles** | Built-in `LoopConfig` presets (`default`, `coding_agent`, `conservative`, `aggressive`) adjust window and repeat thresholds per workflow (uncalibrated). |
 | **Hint feedback** | When the detector fires, a hint is added to the agent's next observation so it can change approach. |
-| **Hardened sandbox** | Docker and gVisor zero-trust backends with no network, read-only root filesystem, dropped capabilities, non-root user and resource limits. |
+| **Hardened sandbox** | [Docker containers with optional gVisor](docs/sandboxing.md), networking disabled by default, read-only root filesystem, dropped capabilities, non-root user and resource limits. |
 
 Already using LangSmith, Langfuse or a cloud sandbox such as E2B? See [how agentbox compares and how they fit together](docs/comparisons.md).
 
