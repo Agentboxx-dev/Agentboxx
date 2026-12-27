@@ -21,6 +21,41 @@ def test_small_output_is_complete(tmp_path):
     assert r["output_limit_exceeded"] is False
 
 
+@pytest.mark.parametrize("character,split", [
+    ("é", 1), ("€", 1), ("€", 2), ("😀", 1), ("😀", 2), ("😀", 3),
+])
+@pytest.mark.parametrize("fragmented", [False, True], ids=["single", "bytewise"])
+def test_utf8_across_capture_boundary(character, split, fragmented):
+    expected = "left " + character + " right"
+    raw = expected.encode()
+    head = len(b"left ") + split
+    capture = Capture(head=head, tail=len(raw) - head)
+    if fragmented:
+        for value in raw:
+            capture.feed(bytes([value]))
+    else:
+        capture.feed(raw)
+    assert capture.total == len(raw)
+    assert not capture.truncated
+    assert capture.text() == expected
+
+
+def test_invalid_utf8_uses_replacement_decoding():
+    raw = b"abc\xe2\x82!\xff"
+    capture = Capture(head=4, tail=4)
+    capture.feed(raw)
+    assert not capture.truncated
+    assert capture.text() == raw.decode("utf-8", "replace")
+
+
+def test_one_byte_gap_keeps_marker_and_drops_partial_tokens():
+    capture = Capture(head=8, tail=8)
+    capture.feed(b"ok demo_X1234 end")
+    assert capture.total == 17
+    assert capture.truncated
+    assert capture.text() == "ok \n...[1 bytes omitted]...\n end"
+
+
 def test_large_output_keeps_head_and_tail(tmp_path):
     cmd = f'"{_PY}" -c "print(\'HEAD\'); print(\'x\' * 20000); print(\'TAIL\')"'
     r = run_command(cmd, str(tmp_path))
