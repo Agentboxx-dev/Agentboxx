@@ -61,6 +61,10 @@ Use Python 3.10+ and Bash. On Windows, use Git Bash from Git for Windows.
 The local demos run scripted commands on your host and need no Docker or model API key.
 Install the `agentboxx` package to get the `agentbox` CLI and Python module.
 
+Workspace hashing and secret redaction work without Rust. To try the optional
+`fast` extra, [build the accelerator from this checkout](rust/agentbox-fast/README.md).
+An index-only install requires a compatible `agentboxx-fast` distribution.
+
 ### Try a temporary session
 
 Run these commands in an activated virtual environment.
