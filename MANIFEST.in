@@ -2,6 +2,7 @@
 include tests/conftest.py
 include docs/schema.json
 include docs/manifest.schema.json
+include docs/cli.md
 include examples/verify_standalone.py
 include examples/benchmark_detector.py
 include examples/demo_agent.py
