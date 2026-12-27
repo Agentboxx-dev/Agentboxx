@@ -77,6 +77,26 @@ the affected cases. Report those skips separately. They provide no evidence
 that the contract rejected the links. GitHub Actions treats the same error
 as a failure. Confirm all six cases pass on Windows and Linux before merging.
 
+### Testing a source distribution
+
+When changing packaging or adding repository files used by tests, build from
+a clean checkout with `build` installed and an empty `dist/` directory.
+
+```sh
+python -m build
+python scripts/check_sdist.py dist/*.tar.gz dist/*.whl
+```
+
+Use the exact filenames if your shell does not expand wildcards. The check
+compares the shipped tests and their inputs with the checkout and checks
+that these files stay out of the wheel.
+
+Extract the source archive outside the checkout. In a fresh virtual environment
+with `PYTHONPATH` unset, install the built wheel with its `[dev]` extra.
+From the extracted project directory, run `python -m pytest --collect-only -q`
+and `python -m pytest -q`. Compare the collected test IDs with the checkout
+using the same interpreter and extras. Report any environment-specific skips.
+
 ## Project invariants
 
 These are the things that make the logs trustworthy:

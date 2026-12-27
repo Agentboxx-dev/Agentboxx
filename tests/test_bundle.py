@@ -247,17 +247,29 @@ class TestCreateBundle:
             html = zf.read("viewer.html").decode()
         assert "<html" in html.lower()
 
-    def test_verify_standalone_included_when_available(self, tmp_path):
+    def test_verify_standalone_included_when_available(self, tmp_path, monkeypatch):
+        # Exercise source-relative discovery even when pytest imports an installed wheel.
+        root = Path(__file__).resolve().parents[1]
+        monkeypatch.setattr("agentbox.bundle.__file__", str(root / "src/agentbox/bundle.py"))
+        verifier = root / "examples/verify_standalone.py"
         key = load_or_create_key(tmp_path / "key")
         log = tmp_path / "test.ndjson"
         _write_log(log, key)
 
         bundle = create_bundle(log)
         with zipfile.ZipFile(bundle) as zf:
-            names = zf.namelist()
-        # verify.py is only present when running from the source tree
-        if (Path(__file__).resolve().parent.parent / "examples" / "verify_standalone.py").exists():
-            assert "verify.py" in names
+            assert zf.read("verify.py") == verifier.read_bytes()
+
+    def test_bundle_without_source_examples(self, tmp_path, monkeypatch):
+        installed = tmp_path / "site-packages/agentbox/bundle.py"
+        monkeypatch.setattr("agentbox.bundle.__file__", str(installed))
+        key = load_or_create_key(tmp_path / "key")
+        log = tmp_path / "test.ndjson"
+        _write_log(log, key)
+
+        with zipfile.ZipFile(create_bundle(log)) as zf:
+            assert "verify.py" not in zf.namelist()
+            assert zf.read("audit.ndjson") == log.read_bytes()
 
     def test_default_output_name(self, tmp_path):
         key = load_or_create_key(tmp_path / "key")
