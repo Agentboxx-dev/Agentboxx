@@ -103,6 +103,8 @@ def test_direct_recorder_callback(tmp_path, monkeypatch, result, expected):
 @pytest.mark.parametrize("result", [
     None, 1, "yes", ("false", "private detail"), (True, 1), (True,), [True, "yes"],
     ApprovalDecision(approved="false"), ApprovalDecision(approved=True, timed_out=True),
+    ApprovalDecision(True, rationale=None), ApprovalDecision(True, approver=1),
+    ApprovalDecision(True, timed_out=0), ApprovalDecision(True, decision_at=float("nan")),
 ])
 def test_invalid_direct_decision_is_denied(tmp_path, monkeypatch, result):
     calls = []
@@ -138,6 +140,47 @@ def test_async_callback_does_not_grant_or_run(tmp_path, monkeypatch):
 
     _run_direct(tmp_path, monkeypatch, decide, False)
     assert not calls
+
+
+def test_false_valued_handler_takes_precedence_over_call_and_policy(tmp_path, monkeypatch):
+    calls = []
+
+    class Handler:
+        def __bool__(self):
+            return False
+
+        def __call__(self, request):
+            calls.append("call")
+            return True
+
+        def request_approval(self, request):
+            calls.append("handler")
+            return ApprovalDecision(False, approver="reviewer")
+
+    decision = _run_direct(tmp_path, monkeypatch, Handler(), False)
+    assert calls == ["handler"]
+    assert decision["approver"] == "reviewer"
+
+
+def test_false_valued_callable_overrides_policy(tmp_path, monkeypatch):
+    class Decide:
+        def __bool__(self):
+            return False
+
+        def __call__(self, request):
+            return False, "declined by recorder"
+
+    decision = _run_direct(tmp_path, monkeypatch, Decide(), False)
+    assert decision["rationale"] == "declined by recorder"
+
+
+@pytest.mark.parametrize("invalid", [False, 0, "yes", object()])
+def test_invalid_approver_rejected_before_session_creation(tmp_path, invalid):
+    policy = SecurityPolicy(rules=[APPROVAL_RULE], approver=StaticApprover(True))
+    with pytest.raises(TypeError, match="approver"):
+        _rec(tmp_path, policy=policy, approver=invalid)
+    assert not (tmp_path / "key").exists()
+    assert not (tmp_path / "runs").exists()
 
 
 def test_approved_command_pauses_and_records_requested_and_decision(tmp_path):
