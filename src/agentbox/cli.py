@@ -405,24 +405,70 @@ def cmd_replay(args) -> int:
                                     autoplay=args.autoplay, delay=args.delay)
     return verdict.exit_code
 
+
+class _ObservedSteps:
+    """Count distinct action indices without retaining a set for an ordered log."""
+
+    # Bound the extra memory needed for gaps or out-of-order records.
+    MAX_PENDING = 4096
+
+    def __init__(self):
+        self.prefix = 0
+        self.pending: set[int] = set()
+        self.legacy = 0
+        self.unknown = False
+
+    def observe(self, kind, data):
+        if self.unknown or kind not in ("step", "tool.call", "policy.blocked"):
+            return
+        if not isinstance(data, dict):
+            self.unknown = True
+            return
+        if kind == "step" and "step_index" not in data:
+            self.legacy += 1
+            return
+        index = data.get("step_index")
+        if type(index) is not int or index < 1:
+            self.unknown = True
+        elif index == self.prefix + 1:
+            self.prefix = index
+            while self.prefix + 1 in self.pending:
+                self.prefix += 1
+                self.pending.remove(self.prefix)
+        elif index > self.prefix:
+            self.pending.add(index)
+            if len(self.pending) > self.MAX_PENDING:
+                self.unknown = True
+
+    def count(self):
+        return "?" if self.unknown else self.legacy + self.prefix + len(self.pending)
+
+
 def _peek(path):
-    """Cheap, tolerant read for `list`: (session_id, start timestamp, step count)."""
-    session, started, steps = Path(path).stem, None, 0
+    """Read display metadata, observable actions and a candidate closing total."""
+    session, started = Path(path).stem, None
+    observed = _ObservedSteps()
+    total = None
     with open(path, encoding="utf-8", errors="replace") as f:
         for line in f:
+            # Only the final record can supply a closing total.
+            total = None
             try:
                 ev = json.loads(line)["event"]
                 etype = ev["event_type"]
             except (ValueError, KeyError, TypeError):
+                observed.unknown = True
                 continue
             if started is None and isinstance(ev.get("ts"), (int, float)):
                 started = ev["ts"]
             data = ev.get("data")
             if etype == "session.start" and isinstance(data, dict):
                 session = str(data.get("session_id", session))
-            elif etype == "step":
-                steps += 1
-    return session, started, steps
+            elif etype == "session.end" and isinstance(data, dict):
+                total = data.get("steps")
+            else:
+                observed.observe(etype, data)
+    return session, started, observed.count(), total
 
 
 def cmd_list(args) -> int:
@@ -440,18 +486,20 @@ def cmd_list(args) -> int:
     rows = []
     for path in logs:
         try:
-            session, started, steps = _peek(path)
+            session, started, steps, total = _peek(path)
             if key is None:
                 _check_readable(path)
                 status = "UNAVAILABLE"
             else:
                 problems, incomplete = _run_verify(path, key)
                 status = "TAMPERED" if problems else "INCOMPLETE" if incomplete else "OK"
+                if status == "OK" and type(total) is int and total >= 0:
+                    steps = total
         except CliError:
-            session, started, steps = path.stem, None, 0
             status = "EMPTY" if path.stat().st_size == 0 else "UNREADABLE"
+            session, started, steps = path.stem, None, 0 if status == "EMPTY" else "?"
         except OSError:
-            session, started, steps, status = path.stem, None, 0, "UNREADABLE"
+            session, started, steps, status = path.stem, None, "?", "UNREADABLE"
         when = (datetime.fromtimestamp(started).strftime("%Y-%m-%d %H:%M:%S")
                 if started is not None else "-")
         rows.append((started if started is not None else float("inf"), session, when, str(steps), status))

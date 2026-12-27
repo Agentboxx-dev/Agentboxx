@@ -95,6 +95,20 @@ during finalization. Assertions and test-integrity results remain in the verdict
 - A completed action that exceeds a limit retains its real observation and
   any analysis signals before the verdict. Its step counts toward the total.
 
+### How `agentbox list` counts steps
+
+The `STEPS` column uses the final `session.end` record's nonnegative integer
+`steps` total when the session verifies as `OK`. Otherwise, the CLI counts
+distinct positive `step_index` values across `step`, `tool.call` and
+`policy.blocked`. Each legacy command without an index counts once.
+Nested actions count by their own index. Approvals, detector signals and
+budget refusals before dispatch add no steps.
+
+For an open or recovered session, this count covers only recorded actions.
+The CLI shows `?` when malformed records or too many unresolved gaps prevent
+a reliable count. The `VERIFIES` column reports integrity independently.
+A numeric count alone does not establish that the log is intact.
+
 ### Tool calls
 
 Agents built on the Model Context Protocol, the OpenAI Agents SDK or LangChain act through tool calls rather than shell commands. `Recorder.record_tool_call(...)` records one as a `tool.call` event, signed and chained like every other record.
