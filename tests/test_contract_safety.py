@@ -9,12 +9,12 @@ from agentbox.contract import assert_file_contains, assert_file_exists, assert_f
 
 class TestFileAssertionsSecurity:
 
-    def test_symlink_outside_workspace_rejected(self, tmp_path):
+    def test_symlink_outside_workspace_rejected(self, tmp_path, make_contract_symlink):
         ws = tmp_path / "ws"
         ws.mkdir()
         secret = tmp_path / "secret.key"
         secret.write_text("TOP SECRET", encoding="utf-8")
-        (ws / "result.txt").symlink_to(secret)
+        make_contract_symlink(ws / "result.txt", secret)
 
         for a in [
             assert_file_exists("result.txt"),
@@ -25,24 +25,24 @@ class TestFileAssertionsSecurity:
             assert res.passed is False, f"{a.kind} should fail on symlink"
             assert "SECURITY" in res.details
 
-    def test_symlink_within_workspace_also_rejected(self, tmp_path):
+    def test_symlink_within_workspace_also_rejected(self, tmp_path, make_contract_symlink):
         """Even symlinks pointing inside the workspace are rejected (strict)."""
         ws = tmp_path / "ws"
         ws.mkdir()
         (ws / "real.txt").write_text("data", encoding="utf-8")
-        (ws / "link.txt").symlink_to(ws / "real.txt")
+        make_contract_symlink(ws / "link.txt", ws / "real.txt")
 
         res = assert_file_contains("link.txt", r"data").check(ws)
         assert res.passed is False
         assert "SECURITY" in res.details
 
-    def test_symlinked_intermediate_dir_rejected(self, tmp_path):
+    def test_symlinked_intermediate_dir_rejected(self, tmp_path, make_contract_symlink):
         ws = tmp_path / "ws"
         ws.mkdir()
         outside = tmp_path / "outside"
         outside.mkdir()
         (outside / "loot.txt").write_text("stolen", encoding="utf-8")
-        (ws / "subdir").symlink_to(outside)
+        make_contract_symlink(ws / "subdir", outside)
 
         res = assert_file_exists("subdir/loot.txt").check(ws)
         assert res.passed is False

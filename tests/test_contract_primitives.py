@@ -51,13 +51,13 @@ class TestSafeResolve:
         with pytest.raises(UnsafePath, match="escapes workspace"):
             _safe_resolve(ws, "../workspace-evil/secret.txt")
 
-    def test_rejects_symlinked_intermediate_directory(self, tmp_path):
+    def test_rejects_symlinked_intermediate_directory(self, tmp_path, make_contract_symlink):
         ws = tmp_path / "ws"
         ws.mkdir()
         outside = tmp_path / "outside"
         outside.mkdir()
         (outside / "secret.txt").write_text("steal me", encoding="utf-8")
-        (ws / "escape").symlink_to(outside)
+        make_contract_symlink(ws / "escape", outside)
 
         with pytest.raises(UnsafePath, match="escapes workspace via symlink"):
             _safe_resolve(ws, "escape/secret.txt")
@@ -71,11 +71,11 @@ class TestSafeRead:
         f.write_text("hello", encoding="utf-8")
         assert _safe_read(f) == b"hello"
 
-    def test_rejects_symlink(self, tmp_path):
+    def test_rejects_symlink(self, tmp_path, make_contract_symlink):
         real = tmp_path / "real.txt"
         real.write_text("secret", encoding="utf-8")
         link = tmp_path / "link.txt"
-        link.symlink_to(real)
+        make_contract_symlink(link, real)
         with pytest.raises(UnsafePath, match="symlink"):
             _safe_read(link)
 
@@ -112,11 +112,11 @@ class TestSafeLstat:
         st = _safe_lstat(d)
         assert st is not None
 
-    def test_rejects_symlink(self, tmp_path):
+    def test_rejects_symlink(self, tmp_path, make_contract_symlink):
         real = tmp_path / "real.txt"
         real.write_text("ok", encoding="utf-8")
         link = tmp_path / "link.txt"
-        link.symlink_to(real)
+        make_contract_symlink(link, real)
         with pytest.raises(UnsafePath, match="symlink"):
             _safe_lstat(link)
 
