@@ -5,6 +5,19 @@ from agentbox.docker_backend import DockerSandbox, docker_available
 pytestmark = pytest.mark.skipif(not docker_available(), reason="docker not available")
 
 
+def test_utf8_capture_in_docker(tmp_path):
+    sb = DockerSandbox(str(tmp_path), resource_stats=False)
+    sb.start()
+    try:
+        obs = sb.run(r"printf '%1899s\342\202\254' '' >&2")
+        assert obs["exit_code"] == 0
+        assert obs["stderr"]["text"] == " " * 1899 + "€"
+        assert obs["stderr"]["total_bytes"] == 1902
+        assert not obs["stderr"]["truncated"]
+    finally:
+        sb.stop()
+
+
 def test_runs_commands_and_blocks_writes_outside_workspace(tmp_path):
     sb = DockerSandbox(str(tmp_path))
     sb.start()

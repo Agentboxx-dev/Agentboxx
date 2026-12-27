@@ -1,3 +1,4 @@
+import hashlib
 import json
 
 import pytest
@@ -146,6 +147,35 @@ def test_backward_compat_no_redact_patterns():
     result_module, _ = module_redact(text)
     assert result_instance == result_module
 
+
+
+def test_signed_utf8_capture_and_redaction_across_boundary(tmp_path):
+    key = tmp_path / "key"
+    with Recorder(
+        "unicode", workspace=str(tmp_path / "work"), log_dir=str(tmp_path),
+        key_path=key, redact_patterns=[("test_marker", "demo_€_end")],
+    ) as rec:
+        # The first byte of the euro sign is byte 1900 on both streams.
+        obs = rec.run(
+            r"printf '%1899s\342\202\254' ''; printf '%1894sdemo_\342\202\254_end' '' >&2"
+        )["observation"]
+    assert obs["exit_code"] == 0
+    raw = rec.log_path.read_text(encoding="utf-8")
+    assert "demo_€_end" not in raw
+    events = [json.loads(line)["event"] for line in raw.splitlines()]
+    step = next(event["data"] for event in events if event["event_type"] == "step")
+    for name, length, stored in (
+        ("stdout", 1902, " " * 1899 + "€"),
+        ("stderr", 1906, " " * 1894 + "[REDACTED:test_marker]"),
+    ):
+        stream = step[name]
+        assert stream == obs[name]
+        assert stream["total_bytes"] == stream["total_chars"] == length
+        assert not stream["truncated"]
+        assert stream["text"] == stored
+        assert stream["sha256"] == hashlib.sha256(stored.encode()).hexdigest()
+    assert step["redactions"]["test_marker"] == 1
+    assert verify_log(rec.log_path, load_or_create_key(key)) == ([], [])
 
 
 def test_recorder_run_redacts_custom_pattern_in_stdout_stderr_and_command(tmp_path):
