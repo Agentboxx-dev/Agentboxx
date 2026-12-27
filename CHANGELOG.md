@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `Recorder(approver=...)` now accepts [direct approval callbacks](docs/policy.md#direct-recorder-callbacks)
+  taking one request. Invalid decisions and callback errors deny execution.
+  Existing handlers and two-argument policy callbacks retain their behavior.
 - Complete stdout and stderr now preserve UTF-8 characters that span the
   capture buffers. Truncated output retains its omission marker. Existing
   signed logs and their hashes remain unchanged.
