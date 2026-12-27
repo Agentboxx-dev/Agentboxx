@@ -41,10 +41,12 @@ class Capture:
         return self.total > len(self._head) + len(self._tail)
 
     def text(self) -> str:
+        if not self.truncated:
+            # The buffers are contiguous and can split a single UTF-8 character.
+            return (self._head + self._tail).decode("utf-8", "replace")
+
         head = bytes(self._head).decode("utf-8", "replace")
         tail = bytes(self._tail).decode("utf-8", "replace")
-        if not self.truncated:
-            return head + tail
         # A cut can land inside a token. Drop the partial token at each cut so a
         # secret is never left half-visible (redaction needs the whole token).
         m = re.search(r"\S+\Z", head)
