@@ -396,12 +396,15 @@ The header shows a dot per step (failed steps in red) and a badge: `VERIFIED ✓
 |---|---|
 | `loop.exact` | The same command was repeated on an unchanged workspace |
 | `loop.error_repeat` | The same normalized error keeps recurring |
-| `loop.no_progress` | Several steps failed while no files changed |
-| `loop.cycle` | The agent alternates between the same few commands |
-| `semantic_loop` | The agent's thoughts are semantically repeating (circular reasoning) |
-| `goal_drift` | The agent's actions have diverged from the original goal |
+| `loop.no_progress` | The workspace stayed unchanged across several mostly failing steps |
+| `loop.cycle` | A sequence of two or three command fingerprints repeated |
+| `semantic_loop` | Consecutive nonempty thought texts have high similarity |
+| `goal_drift` | Several thought texts have low similarity to the configured goal |
 
-Warnings become hints for the model. Critical severity (for example five identical repeats) stops the run. See [docs/detection.md](docs/detection.md) for complete details on thresholds, config, and example log records.
+The recorder logs signals and returns them to the caller. The built-in
+`run_agent` loop passes warning hints to the model and stops on a critical
+signal. Custom loops choose their own response. See the
+[detection guide](docs/detection.md) for defaults and examples.
 
 ### Detector Scenario Test
 
@@ -471,7 +474,7 @@ The log format is documented in [docs/log-format.md](docs/log-format.md) and des
 - Windows is supported and tested in CI (Python 3.11–3.14 on `windows-latest`). Process-tree termination uses `taskkill /F /T` to kill runaway commands and all their children. The Docker backend runs as user `1000:1000` in the container (override with `DockerSandbox(user=...)`); Docker Desktop with Linux containers is required. The local backend automatically discovers Git Bash (in Program Files, LocalAppData, or on PATH), using `python` instead of Unix `python3`.
 - Detector thresholds are initial values, not calibrated on real agent traces.
 - Network egress: outbound connections are filtered by domain and recorded as signed audit events; full HTTP/HTTPS request and response payload capture is not recorded.
-- No semantic drift detection yet; detection is command and state based.
+- Semantic detection uses supplied thought text. Goal drift requires a nonempty goal. Text similarity is a heuristic and cannot establish whether an action advances the task.
 - Error signatures cover Python, Node.js, Go, Rust, Java and Ruby. Other languages use a generic fallback.
 
 ## Roadmap

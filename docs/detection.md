@@ -1,12 +1,19 @@
 # Detection in Agentboxx
 
-Agentboxx inspects agent actions and reasoning from the outside to catch loops, stuck states, and goal divergence before token budgets are exhausted.
+`LoopDetector` checks recorded action fingerprints, errors and workspace
+hashes. `SemanticDriftDetector` compares the `thought` text supplied by the
+caller. Blank thoughts leave the semantic counters unchanged.
 
-Detection is split into two complementary engines:
-1. **`LoopDetector`** (`src/agentbox/loop_detector.py`): Command- and workspace-state-aware analysis. It checks whether commands, exit codes, and file tree hashes indicate repeating or unproductive cycles.
-2. **`SemanticDriftDetector`** (`src/agentbox/semantic_detector.py`): Thought- and objective-aware analysis. It computes vector embeddings of the model's thoughts to catch circular rephrasing and divergence from the prompt goal.
+The recorder uses a standard-library vectorizer based on hashed words,
+word pairs and character trigrams. To select a different embedding model,
+pass `embed_fn` to `Recorder`. The optional `agentboxx[embeddings]` extra
+provides FastEmbed for callers who explicitly use `get_default_embedder()`
+from `agentbox.semantic_detector`. Installing the extra alone leaves the
+recorder's default unchanged.
 
-When a detector fires, it emits a signed `analysis.signal` event into the log. If the session is run via the agent loop (`run_agent`), the signal's `hint` is injected into the agent's observation on the next step so the model can course-correct.
+The recorder writes signed `analysis.signal` events and returns the signals
+to the caller. The built-in `run_agent` loop passes hints to the next model
+turn and stops on a critical signal. Custom loops decide how to respond.
 
 ---
 
@@ -14,10 +21,10 @@ When a detector fires, it emits a signed `analysis.signal` event into the log. I
 
 ### 1. `loop.exact`
 
-Fires when the agent repeats the exact same command while the workspace hash remains identical. Retrying a command after editing a file does not trigger this signal because the workspace state changed.
+Counts entries in the rolling window that match both the current command
+fingerprint and workspace hash. Matches need not be consecutive.
 
-- **Severity:** `warn` after 3 identical repetitions; `critical` at 5 (terminates the run).
-- **Default Hint:** `"Repeated command on unchanged workspace. The command produced no changes last time; try a different approach."`
+- The default thresholds are `warn` at 3 matches and `critical` at 5.
 - **Example Log Record:**
 ```json
 {
@@ -28,7 +35,7 @@ Fires when the agent repeats the exact same command while the workspace hash rem
     "kind": "loop.exact",
     "severity": "warn",
     "count": 3,
-    "hint": "Repeated command on unchanged workspace. The command produced no changes last time; try a different approach."
+    "hint": "Same command repeated. Try something different."
   }
 }
 ```
@@ -39,8 +46,7 @@ Fires when the agent repeats the exact same command while the workspace hash rem
 
 Fires when commands produce the same normalized error signature repeatedly, even if command syntax or line numbers vary slightly. Error signatures normalize tracebacks across Python, Node.js, Go, Rust, Java, and Ruby.
 
-- **Severity:** `warn` after 3 recurring errors; `critical` at 5 (terminates the run).
-- **Default Hint:** `"Command failed with the same error as previous attempts. Fix the root cause before retrying."`
+- The default thresholds are `warn` at 3 matching errors and `critical` at 5.
 - **Example Log Record:**
 ```json
 {
@@ -51,7 +57,7 @@ Fires when commands produce the same normalized error signature repeatedly, even
     "kind": "loop.error_repeat",
     "severity": "warn",
     "count": 3,
-    "hint": "Command failed with the same error as previous attempts. Fix the root cause before retrying."
+    "hint": "Same error again and again. Re-plan."
   }
 }
 ```
@@ -60,10 +66,11 @@ Fires when commands produce the same normalized error signature repeatedly, even
 
 ### 3. `loop.no_progress`
 
-Fires when multiple consecutive steps fail (non-zero exit code) and no files are modified in the workspace.
-
-- **Severity:** `warn` after 4 consecutive non-progress steps; `critical` at 7.
-- **Default Hint:** `"Multiple consecutive commands failed without modifying workspace files. Step back and re-evaluate."`
+Looks at the latest run of equal workspace hashes in the rolling window.
+By default it warns once the run reaches four steps and at least
+`max(1, int(run_length * 0.8))` steps have nonzero exit codes.
+For example, three failures in four unchanged steps suffice. This signal
+has no critical level.
 - **Example Log Record:**
 ```json
 {
@@ -74,7 +81,7 @@ Fires when multiple consecutive steps fail (non-zero exit code) and no files are
     "kind": "loop.no_progress",
     "severity": "warn",
     "count": 4,
-    "hint": "Multiple consecutive commands failed without modifying workspace files. Step back and re-evaluate."
+    "hint": "No files changed across several failing steps."
   }
 }
 ```
@@ -83,10 +90,9 @@ Fires when multiple consecutive steps fail (non-zero exit code) and no files are
 
 ### 4. `loop.cycle`
 
-Fires when the agent alternates between a repeated sequence of commands (e.g. `A -> B -> A -> B`) without making forward progress.
-
-- **Severity:** `warn` after 2 complete cycles.
-- **Default Hint:** `"Command cycle detected. You are alternating between the same set of commands; break the cycle."`
+Warns when the last two blocks of two or three command fingerprints match
+and contain at least two distinct fingerprints. For example, `A B A B`
+qualifies even if the workspace changed.
 - **Example Log Record:**
 ```json
 {
@@ -97,7 +103,7 @@ Fires when the agent alternates between a repeated sequence of commands (e.g. `A
     "kind": "loop.cycle",
     "severity": "warn",
     "count": 2,
-    "hint": "Command cycle detected. You are alternating between the same set of commands; break the cycle."
+    "hint": "Repeating a cycle of 2 commands."
   }
 }
 ```
@@ -106,10 +112,10 @@ Fires when the agent alternates between a repeated sequence of commands (e.g. `A
 
 ### 5. `semantic_loop`
 
-Fires when the model's thoughts exhibit high cosine similarity across consecutive steps ($\ge 0.88$), indicating that the model is repeatedly phrasing the same reasoning or plan under different wording.
+Compares each nonempty thought with the previous nonempty thought.
+The streak starts at one and resets to one below 0.88 cosine similarity.
+The default warning starts at three similar thoughts and becomes critical at five.
 
-- **Severity:** `warn` after 3 repetitions; `critical` at 5 (terminates the run).
-- **Default Hint:** `"Thought repetition detected. You appear to be rephrasing the same plan; try a fundamentally different approach."`
 - **Example Log Record:**
 ```json
 {
@@ -129,10 +135,15 @@ Fires when the model's thoughts exhibit high cosine similarity across consecutiv
 
 ### 6. `goal_drift`
 
-Fires when the cosine similarity between the agent's recent thoughts and the initial goal drops below $0.40$ for 3 consecutive steps. Disabled if no goal or contract description is provided.
+Warns after three consecutive nonempty thoughts each score below 0.40
+cosine similarity to the current goal. A score at or above 0.40 resets
+the count. Similarity is a heuristic and can miss genuine divergence.
 
-- **Severity:** `warn` after 3 consecutive low-similarity steps.
-- **Default Hint:** `"Goal drift detected. Actions are diverging from the initial objective: '<goal>'. Re-align with the original task."`
+Set `Recorder(goal=...)` or supply a contract description when the goal
+is omitted. `run_agent` sets the goal from its task. `set_goal` resets
+the drift count. A blank or absent goal disables this signal while
+`semantic_loop` remains available.
+
 - **Example Log Record:**
 ```json
 {
@@ -156,13 +167,15 @@ Fires when the cosine similarity between the agent's recent thoughts and the ini
 |---|---|---|---|---|
 | `loop.exact` | Exact command match + unchanged workspace hash | Rolling history | 3 repeats | 5 repeats |
 | `loop.error_repeat` | Normalized error signature match | Rolling history | 3 repeats | 5 repeats |
-| `loop.no_progress` | Consecutive exit code $\neq 0$ + unchanged workspace | Consecutive steps | 4 steps | 7 steps |
-| `loop.cycle` | Repeated command sequence cycle | Window of 10 steps | 2 cycles | — |
-| `semantic_loop` | Thought cosine similarity $\ge 0.88$ | Consecutive steps | 3 repeats | 5 repeats |
-| `goal_drift` | Thought-to-goal cosine similarity $< 0.40$ | 3 consecutive steps | 3 steps | — |
+| `loop.no_progress` | Mostly failing steps with unchanged workspace | Latest unchanged run | 4 steps | — |
+| `loop.cycle` | Repeated sequence of 2 or 3 commands | Last 4 or 6 steps | 2 cycles | — |
+| `semantic_loop` | Thought cosine similarity $\ge 0.88$ | Consecutive nonempty thoughts | 3 thoughts | 5 thoughts |
+| `goal_drift` | Thought-to-goal cosine similarity $< 0.40$ | Consecutive nonempty thoughts | 3 thoughts | — |
 
 > [!NOTE]
-> Threshold values are initial uncalibrated defaults. They can be customized programmatically via `LoopConfig` and `SemanticDriftConfig`.
+> The defaults are uncalibrated. `LoopConfig` controls the history window,
+> repeat thresholds and no-progress warning. Cycle lengths are fixed.
+> `SemanticDriftConfig` controls thought similarity and drift thresholds.
 
 ### Preset Profiles (`LoopConfig`)
 
@@ -189,12 +202,9 @@ python examples/benchmark_detector.py
 
 ---
 
-## Security: Static Hints & Prompt Injection Prevention
+## Hint contents
 
-All detector hints are static string templates defined on the host. Under no circumstances is raw text from the model's thoughts, outputs, or error streams echoed back into a hint.
-
-The only variable interpolation permitted is the initial, trusted `goal` string configured at session start:
-```python
-hint = f"Goal drift detected. Actions are diverging from the initial objective: '{goal}'. Re-align with the original task."
-```
-This invariant prevents prompt injection: untrusted code execution or malicious model thoughts cannot manipulate the feedback channel.
+Built-in hints use templates. Cycle hints include the cycle length and
+drift hints include the current goal. Use a trusted goal free of secrets
+because it can appear in the log and model feedback. Treat command output
+as untrusted even when it appears next to a detector hint.
