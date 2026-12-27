@@ -75,3 +75,64 @@ def test_list_uses_the_terminal_total_only_when_verified(tmp_path, key, capsys):
     assert listed(tmp_path, capsys)["case"] == ["7", "OK"]
     path.write_bytes(path.read_bytes().replace(b'"steps": 7', b'"steps": 9'))
     assert listed(tmp_path, capsys)["case"] == ["1", "TAMPERED"]
+
+
+@pytest.mark.parametrize("total", [True, False, -1, "8", 2.5, None])
+def test_invalid_totals_fall_back_to_observed_actions(tmp_path, key, capsys, total):
+    writer = ChainWriter(tmp_path / "case.ndjson", key)
+    writer.append("tool.call", {"step_index": 1})
+    writer.append("policy.blocked", {"step_index": 2})
+    writer.append("session.end", {"steps": total})
+    writer.write_manifest()
+    assert listed(tmp_path, capsys)["case"] == ["2", "OK"]
+
+
+def test_unavailable_key_does_not_promote_closing_total(tmp_path, key, capsys, monkeypatch):
+    writer = ChainWriter(tmp_path / "case.ndjson", key)
+    writer.append("tool.call", {"step_index": 5})
+    writer.append("session.end", {"steps": 8})
+    writer.write_manifest()
+    home = tmp_path / "other"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    assert listed(tmp_path, capsys)["case"] == ["1", "UNAVAILABLE"]
+    assert not (home / ".agentbox").exists()
+
+
+def test_only_a_final_session_end_supplies_a_total(tmp_path, key, capsys):
+    writer = ChainWriter(tmp_path / "case.ndjson", key)
+    writer.append("session.end", {"steps": 9})
+    writer.append("step", {"step_index": 1})
+    writer.write_manifest()
+    assert listed(tmp_path, capsys)["case"] == ["1", "OK"]
+
+
+def test_malformed_and_empty_rows_do_not_hide_other_sessions(tmp_path, key, capsys):
+    (tmp_path / "empty.ndjson").touch()
+    (tmp_path / "broken.ndjson").write_bytes(b'{"event":')
+    writer = ChainWriter(tmp_path / "bad-index.ndjson", key)
+    writer.append("tool.call", {"step_index": True})
+    writer = ChainWriter(tmp_path / "metadata.ndjson", key)
+    writer.append("approval.requested", {"step_index": 1})
+    writer.append("policy.approved", {"step_index": 1})
+    writer.append("contract.verdict", {"passed": False})
+    assert listed(tmp_path, capsys) == {
+        "empty": ["0", "EMPTY"],
+        "broken": ["?", "TAMPERED"],
+        "bad-index": ["?", "INCOMPLETE"],
+        "metadata": ["0", "INCOMPLETE"],
+    }
+
+
+def test_sparse_tracking_is_bounded_without_limiting_ordered_logs(tmp_path, key, capsys, monkeypatch):
+    monkeypatch.setattr(cli._ObservedSteps, "MAX_PENDING", 2)
+    ordered = ChainWriter(tmp_path / "ordered.ndjson", key)
+    sparse = ChainWriter(tmp_path / "sparse.ndjson", key)
+    for index in range(1, 5):
+        ordered.append("tool.call", {"step_index": index})
+        sparse.append("tool.call", {"step_index": index * 2})
+    assert listed(tmp_path, capsys) == {
+        "ordered": ["4", "INCOMPLETE"],
+        "sparse": ["?", "INCOMPLETE"],
+    }
