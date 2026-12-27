@@ -1,0 +1,7 @@
+# Repository-relative inputs used by the tests shipped in the source archive.
+include tests/conftest.py
+include docs/schema.json
+include docs/manifest.schema.json
+include examples/verify_standalone.py
+include examples/benchmark_detector.py
+include .github/actions/verify/action.yml
