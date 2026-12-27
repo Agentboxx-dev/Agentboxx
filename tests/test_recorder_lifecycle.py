@@ -103,13 +103,14 @@ def test_driver_discards_reply_after_close(tmp_path):
     verified(rec, "cancelled", 0)
 
 
-def test_close_inside_approval_cancels_dispatch(tmp_path, monkeypatch):
+@pytest.mark.parametrize("direct", [False, True], ids=["handler", "direct"])
+def test_close_inside_approval_cancels_dispatch(tmp_path, monkeypatch, direct):
     def approve(request):
         rec.close("cancelled")
         return True
 
     policy = SecurityPolicy(rules=[CommandRule(PolicyAction.REQUIRE_APPROVAL, prefix="echo")])
-    rec = session(tmp_path, policy=policy, approver=CallbackApprover(approve))
+    rec = session(tmp_path, policy=policy, approver=approve if direct else CallbackApprover(approve))
     monkeypatch.setattr("agentbox.recorder.run_command", Mock(side_effect=AssertionError))
     with pytest.raises(RuntimeError, match="closed"):
         rec.run("echo example")
