@@ -1,6 +1,8 @@
 """Human-in-the-loop (HITL) approval workflow for high-stakes agent actions (Issue #96)."""
 from __future__ import annotations
 
+import inspect
+import math
 import os
 import sys
 import time
@@ -192,6 +194,43 @@ class InteractiveApprover:
             approver=self.approver_id,
             rationale=f"Denied by operator in terminal ({raw_ans or 'default N'})",
         )
+
+
+class _RecorderCallback:
+    """Strict adapter for a synchronous function supplied directly to Recorder."""
+
+    def __init__(self, callback: Callable[[ApprovalRequest], object]) -> None:
+        self.callback = callback
+
+    def request_approval(self, request: ApprovalRequest) -> ApprovalDecision:
+        try:
+            result = self.callback(request)
+            if inspect.isawaitable(result):
+                # Never start an event loop or treat an awaitable as permission.
+                if inspect.iscoroutine(result):
+                    result.close()
+            elif type(result) is bool:
+                reason = "Approved by callback" if result else "Denied by callback"
+                return ApprovalDecision(result, approver="callback", rationale=reason)
+            elif isinstance(result, tuple) and len(result) == 2:
+                approved, reason = result
+                if type(approved) is bool and isinstance(reason, str):
+                    return ApprovalDecision(approved, approver="callback", rationale=reason)
+            elif isinstance(result, ApprovalDecision):
+                if (
+                    type(result.approved) is bool
+                    and type(result.timed_out) is bool
+                    and not (result.approved and result.timed_out)
+                    and isinstance(result.approver, str)
+                    and isinstance(result.rationale, str)
+                    and type(result.decision_at) in (int, float)
+                    and math.isfinite(result.decision_at)
+                ):
+                    return result
+        except Exception:
+            # Exception text may contain sensitive operator or service data.
+            return ApprovalDecision(False, approver="callback", rationale="Approval callback failed")
+        return ApprovalDecision(False, approver="callback", rationale="Invalid approval decision")
 
 
 class CallbackApprover:
