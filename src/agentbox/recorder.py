@@ -14,7 +14,7 @@ from . import _recorder_signals
 from .contract import ContractVerdict, TaskContract
 from .executor import error_signature, fingerprint, run_command
 from .loop_detector import LoopConfig, LoopDetector
-from .approval import ApprovalHandler, ApprovalRequest
+from .approval import ApprovalHandler, ApprovalRequest, _RecorderCallback
 from .policy import PolicyAction, SecurityPolicy
 from .redact import Redactor, merge_counts
 from .semantic_detector import SemanticDriftConfig, SemanticDriftDetector
@@ -144,7 +144,8 @@ class Recorder:
                 tuples for custom secret redaction on top of the built-in patterns.
             policy: Optional SecurityPolicy evaluated by run() before a command executes.
                 Blocked commands are never executed. None (default) changes nothing.
-            approver: Optional ApprovalHandler or callable for human-in-the-loop approvals.
+            approver: ApprovalHandler or synchronous callback taking one ApprovalRequest
+                and returning a bool, (bool, rationale string), or ApprovalDecision.
             require_receipt: If True, raise RuntimeError when no Ed25519 private key is
                 available instead of closing without a signed run receipt.
         """
@@ -156,7 +157,15 @@ class Recorder:
         self.agent_id = agent_id
         self._redactor = Redactor(extra_patterns=redact_patterns)
         self.policy = policy
-        self.approver = approver or (getattr(policy, "approver", None) if isinstance(getattr(policy, "approver", None), ApprovalHandler) else None)
+        if approver is None:
+            candidate = getattr(policy, "approver", None)
+            self.approver = candidate if isinstance(candidate, ApprovalHandler) else None
+        elif isinstance(approver, ApprovalHandler) and callable(approver.request_approval):
+            self.approver = approver
+        elif callable(approver):
+            self.approver = _RecorderCallback(approver)
+        else:
+            raise TypeError("approver must be an ApprovalHandler or a callable")
         self.log_path = Path(log_dir) / f"{session_id}.ndjson"
         if isinstance(sandbox, LocalLinuxSandbox):
             sandbox.protect(self.log_path, key_path or Path.home() / ".agentbox/key",
@@ -752,7 +761,9 @@ class Recorder:
 
         approval = None
         if decision.action is PolicyAction.REQUIRE_APPROVAL:
-            handler = self.approver or (self.policy.approver if isinstance(getattr(self.policy, "approver", None), ApprovalHandler) else None)
+            handler = self.approver
+            if handler is None and isinstance(getattr(self.policy, "approver", None), ApprovalHandler):
+                handler = self.policy.approver
             if handler is not None:
                 # HITL approval workflow: emit approval.requested, await operator, emit approval.decision
                 req = ApprovalRequest(

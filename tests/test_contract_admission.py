@@ -176,7 +176,8 @@ def test_no_policy_or_approval_for_ineligible_command(tmp_path, monkeypatch):
     assert signed_stop(rec, "max_steps", 1, 2) == ["tool.call"]
 
 
-def test_deadline_expires_during_approval(tmp_path, monkeypatch):
+@pytest.mark.parametrize("direct", [False, True], ids=["handler", "direct"])
+def test_deadline_expires_during_approval(tmp_path, monkeypatch, direct):
     clock = Mock(return_value=10.0)
     monkeypatch.setattr("agentbox.recorder.time", SimpleNamespace(monotonic=clock))
     dispatch = Mock(side_effect=AssertionError("unexpected dispatch"))
@@ -188,7 +189,7 @@ def test_deadline_expires_during_approval(tmp_path, monkeypatch):
 
     policy = SecurityPolicy(rules=[CommandRule(PolicyAction.REQUIRE_APPROVAL, prefix="echo")])
     rec = recorder(tmp_path, contract=TaskContract(deadline_s=1),
-                   policy=policy, approver=CallbackApprover(approve))
+                   policy=policy, approver=approve if direct else CallbackApprover(approve))
     result = rec.run("echo example")
     assert result["blocked"] and "policy" not in result
     dispatch.assert_not_called()

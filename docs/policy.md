@@ -35,6 +35,41 @@ out["observation"]["exit_code"]      # 126, with an explanation in stderr
 - **Programmatic Callback (`CallbackApprover`)**: Integrates with custom webhook bots, Slack/Discord alerts, or ticketing services.
 - **Audit Ledger**: Every request and operator decision is recorded as signed `approval.requested` and `approval.decision` events in the tamper-evident `.ndjson` ledger. Approved commands log `policy.approved` before executing as a normal `step`.
 
+### Direct recorder callbacks
+
+Pass a synchronous function to `Recorder(approver=...)` to decide each
+`REQUIRE_APPROVAL` request. The recorder calls it once with an `ApprovalRequest`.
+
+~~~python
+from agentbox import ApprovalRequest, CommandRule, PolicyAction, Recorder, SecurityPolicy
+
+
+def decide(request: ApprovalRequest) -> tuple[bool, str]:
+    if request.command == "echo ready":
+        return True, "Approved readiness check"
+    return False, "Outside the readiness check"
+
+
+policy = SecurityPolicy(rules=[CommandRule(PolicyAction.REQUIRE_APPROVAL, prefix="echo")])
+with Recorder("readiness", policy=policy, approver=decide) as recorder:
+    recorder.run("echo ready")
+~~~
+
+Return a boolean, a pair of a boolean and a rationale string, or an
+`ApprovalDecision` with a boolean `approved` field. A timed-out decision
+cannot grant permission. Integer and string values such as `1` and `"yes"`
+are invalid. Exceptions, awaitables and malformed results produce a signed
+denial with a generic rationale. Keep sensitive details out of rationales
+because the recorder logs them.
+
+An explicit recorder approver takes precedence over the policy approver.
+If an object implements both `request_approval(request)` and `__call__`,
+the recorder uses the handler method. An explicit value other than a
+handler, callable or `None` raises `TypeError` before creating session files.
+Existing `CallbackApprover` handlers retain their own behavior.
+The separate `SecurityPolicy(approver=...)` callback still receives
+`(command, decision)` and only an exact `True` grants permission.
+
 ## Interaction with task contracts
 
 An exhausted contract stops a new command before policy evaluation or an
