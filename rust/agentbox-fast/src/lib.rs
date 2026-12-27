@@ -34,7 +34,7 @@ mod py_bindings {
             false
         };
         let ignore_set: HashSet<String> = ignore.into_iter().collect();
-        let result = py.allow_threads(|| {
+        let result = py.detach(|| {
             workspace_hash_impl(
                 Path::new(&root),
                 &ignore_set,
@@ -50,7 +50,7 @@ mod py_bindings {
     fn redact_builtins(py: Python<'_>, text: &str) -> (String, HashMap<String, usize>) {
         if text.len() > 4096 {
             let owned = text.to_owned();
-            py.allow_threads(|| redact_builtins_impl(&owned))
+            py.detach(|| redact_builtins_impl(&owned))
         } else {
             redact_builtins_impl(text)
         }
