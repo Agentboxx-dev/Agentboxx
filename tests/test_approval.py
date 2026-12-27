@@ -1,6 +1,7 @@
 """Tests for Human-in-the-loop (HITL) approval workflow (Issue #96)."""
 import json
 from pathlib import Path
+from unittest.mock import Mock
 
 import jsonschema
 import pytest
@@ -17,6 +18,7 @@ from agentbox import (
     StaticApprover,
     UnattendedApprovalError,
 )
+from agentbox.executor import run_command
 from agentbox.signer import load_or_create_key, verify_log
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -48,6 +50,94 @@ def _events(rec):
 
 def _types(rec):
     return [e["event_type"] for e in _events(rec)]
+
+
+def _run_direct(tmp_path, monkeypatch, approver, expected):
+    dispatch = Mock(wraps=run_command)
+    monkeypatch.setattr("agentbox.recorder.run_command", dispatch)
+    # A recorder-level denial must take precedence over a policy-level grant.
+    policy = SecurityPolicy(rules=[APPROVAL_RULE], approver=StaticApprover(not expected))
+    with _rec(tmp_path, policy=policy, approver=approver) as rec:
+        out = rec.run("touch result")
+    assert dispatch.call_count == int(expected)
+    assert out["observation"]["exit_code"] == (0 if expected else 126)
+    assert (tmp_path / "ws" / "result").exists() is expected
+    outcome = ["policy.approved", "step"] if expected else ["policy.blocked"]
+    assert _types(rec) == [
+        "session.start", "approval.requested", "approval.decision", *outcome, "session.end",
+    ]
+    assert verify_log(rec.log_path, load_or_create_key(tmp_path / "key")) == ([], [])
+    validator = jsonschema.Draft202012Validator(SCHEMA)
+    for line in rec.log_path.read_bytes().splitlines():
+        validator.validate(json.loads(line))
+    decision = _events(rec)[2]["data"]
+    assert decision["approved"] is expected
+    return decision
+
+
+@pytest.mark.parametrize("result,expected", [
+    (True, True),
+    (False, False),
+    ((True, "confirmed"), True),
+    ((False, "declined"), False),
+    (ApprovalDecision(True, approver="reviewer", rationale="checked"), True),
+    (ApprovalDecision(False, approver="reviewer", timed_out=True), False),
+])
+def test_direct_recorder_callback(tmp_path, monkeypatch, result, expected):
+    requests = []
+
+    def decide(request):
+        requests.append(request)
+        return result
+
+    decision = _run_direct(tmp_path, monkeypatch, decide, expected)
+    assert len(requests) == 1
+    assert isinstance(requests[0], ApprovalRequest)
+    assert requests[0].command == "touch result"
+    if isinstance(result, tuple):
+        assert decision["rationale"] == result[1]
+    if isinstance(result, ApprovalDecision):
+        assert decision == result.to_dict()
+
+
+@pytest.mark.parametrize("result", [
+    None, 1, "yes", ("false", "private detail"), (True, 1), (True,), [True, "yes"],
+    ApprovalDecision(approved="false"), ApprovalDecision(approved=True, timed_out=True),
+])
+def test_invalid_direct_decision_is_denied(tmp_path, monkeypatch, result):
+    calls = []
+
+    def invalid(request):
+        calls.append(request)
+        return result
+
+    _run_direct(tmp_path, monkeypatch, invalid, False)
+    assert len(calls) == 1
+    assert "private detail" not in (tmp_path / "runs/appr.ndjson").read_text(encoding="utf-8")
+
+
+def test_direct_callback_exception_is_private_and_not_retried(tmp_path, monkeypatch):
+    calls = []
+
+    def fail(*args):
+        calls.append(args)
+        raise TypeError("private diagnostic")
+
+    decision = _run_direct(tmp_path, monkeypatch, fail, False)
+    assert len(calls) == 1 and len(calls[0]) == 1
+    assert decision["rationale"]
+    assert "private diagnostic" not in (tmp_path / "runs/appr.ndjson").read_text(encoding="utf-8")
+
+
+def test_async_callback_does_not_grant_or_run(tmp_path, monkeypatch):
+    calls = []
+
+    async def decide(request):
+        calls.append(request)
+        return True
+
+    _run_direct(tmp_path, monkeypatch, decide, False)
+    assert not calls
 
 
 def test_approved_command_pauses_and_records_requested_and_decision(tmp_path):
