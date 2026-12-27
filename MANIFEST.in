@@ -4,4 +4,6 @@ include docs/schema.json
 include docs/manifest.schema.json
 include examples/verify_standalone.py
 include examples/benchmark_detector.py
+include examples/demo_agent.py
+include examples/demo_agent_loop.py
 include .github/actions/verify/action.yml

@@ -7,6 +7,7 @@ import pytest
 import agentbox
 from agentbox import Recorder
 from agentbox import cli
+from agentbox.agent import _get_platform_py
 from agentbox.signer import load_or_create_key, manifest_path
 
 
@@ -188,8 +189,10 @@ def test_list_missing_directory(tmp_path, capsys):
 
 # demo
 
-needs_tools = pytest.mark.skipif(shutil.which("bash") is None or shutil.which("python3") is None,
-                                 reason="the demo needs bash and python3")
+needs_tools = pytest.mark.skipif(
+    shutil.which("bash") is None or shutil.which(_get_platform_py()) is None,
+    reason=f"the demo needs bash and {_get_platform_py()}",
+)
 
 
 @needs_tools

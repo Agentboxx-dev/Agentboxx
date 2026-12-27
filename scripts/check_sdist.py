@@ -20,6 +20,8 @@ def main():
         "docs/schema.json",
         "docs/manifest.schema.json",
         "examples/benchmark_detector.py",
+        "examples/demo_agent.py",
+        "examples/demo_agent_loop.py",
         "examples/verify_standalone.py",
         "tests/conftest.py",
     }

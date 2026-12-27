@@ -57,50 +57,97 @@ Already using LangSmith, Langfuse or a cloud sandbox such as E2B? See [how agent
 
 ## Quick start
 
-> **Note**: Install: `pip install agentboxx`. CLI and import name: `agentbox`.
+Use Python 3.10+ and Bash. On Windows, use Git Bash from Git for Windows.
+The local demos run scripted commands on your host and need no Docker or model API key.
+Install the `agentboxx` package to get the `agentbox` CLI and Python module.
 
-Requires Python 3.10+. Docker is optional and used by the sandbox demos.
+### Try a temporary session
+
+Run these commands in an activated virtual environment.
 
 ~~~bash
-pip install agentboxx
+python -m pip install agentboxx
+agentbox demo
 ~~~
 
-Or install from source:
+The agent repeats a failing command, uses a hint to fix it, then reports and
+verifies the run. Its temporary directory disappears on exit. To keep a log,
+start the following walkthrough in a fresh checkout.
+
+### Record and verify a local session
+
+Use a new directory for each walkthrough. The example overwrites
+`workspace/main.py` and the `runs/demo` session files.
 
 ~~~bash
 git clone https://github.com/Agentboxx-dev/Agentboxx.git
 cd Agentboxx
-python3 -m venv .venv && source .venv/bin/activate
-pip install -e ".[dev]"
-pytest
 ~~~
 
-Try it with one command (no Docker, no API key, nothing left behind):
+Create and activate a virtual environment in the same shell. On Linux or macOS use
 
 ~~~bash
-agentbox demo
+python3 -m venv .venv
+source .venv/bin/activate
 ~~~
 
-Run the demos from the repo:
+On Windows use Git Bash
 
 ~~~bash
-python examples/demo_agent.py            # stuck-agent demo (local backend)
-python examples/demo_docker.py           # shows what the Docker sandbox blocks
-python examples/demo_agent_loop.py       # full pipeline: detect, hint, recover
-
-agentbox keygen                          # generate Ed25519 keypair (~/.agentbox/ed25519.pub)
-agentbox report runs/agent-demo.ndjson   # readable summary
-agentbox verify runs/agent-demo.ndjson   # symmetric integrity check
-agentbox verify runs/agent-demo.ndjson --pubkey ~/.agentbox/ed25519.pub  # public-key receipt check
-agentbox bundle runs/agent-demo.ndjson -o demo.agentbox.zip              # package self-contained offline evidence bundle
-agentbox verify demo.agentbox.zip                                        # verify directly from offline archive
-agentbox replay runs/agent-demo.ndjson   # step through a session in an interactive terminal player
-agentbox --version
+python -m venv .venv
+source .venv/Scripts/activate
 ~~~
+
+Install the checkout on either platform.
+
+~~~bash
+python -m pip install -e .
+~~~
+
+**Before recording**, generate a test keypair once. This walkthrough uses
+the default keys in `~/.agentbox` with `AGENTBOX_ED25519_KEY` unset. If you
+already have a matching `ed25519.key` and `ed25519.pub`, skip key generation
+and reuse them. If only one file exists, use a fresh test account to avoid
+replacing a key. Generating keys later cannot sign a past session.
+
+~~~bash
+agentbox keygen
+~~~
+
+Keep the private key secret. Use your own trusted public key for both receipt
+checks, even when the archive contains a copy. If your home directory differs
+from `$HOME`, use the public key path printed by `keygen`.
+
+~~~bash
+python examples/demo_agent.py
+agentbox report runs/demo.ndjson
+agentbox verify runs/demo.ndjson
+agentbox verify runs/demo.ndjson --pubkey "$HOME/.agentbox/ed25519.pub"
+agentbox bundle runs/demo.ndjson -o demo.agentbox.zip
+agentbox verify demo.agentbox.zip --pubkey "$HOME/.agentbox/ed25519.pub"
+agentbox replay runs/demo.ndjson --plain
+~~~
+
+All four attempts deliberately raise `ZeroDivisionError` (exit 1). The first
+`verify` checks the HMAC chain and `runs/demo.manifest.json`. The next two
+verify the Ed25519 receipt for the log and bundle. All three should exit 0.
+Keep `runs/demo.receipt.json` and the manifest alongside the log.
 
 `report` uses color for errors and warnings when writing to a terminal. Set `NO_COLOR=1` to turn it off. It supports `--format text|json|html` (default: `text`) and `--output <file>` (or `-o`) to export reports; HTML reports are completely self-contained with no external assets.
 
-### Example: a stuck agent recovers
+### Optional Docker demo
+
+Use the same checkout, activated environment and keypair. Start Docker with
+Linux containers and make sure the `python:3.12-slim` image is available.
+The recovery example resets `workspace-agent/` and replaces the
+`runs/agent-demo.ndjson` log. Run it only in a disposable checkout.
+
+~~~bash
+python examples/demo_agent_loop.py
+agentbox report runs/agent-demo.ndjson
+agentbox verify runs/agent-demo.ndjson
+agentbox verify runs/agent-demo.ndjson --pubkey "$HOME/.agentbox/ed25519.pub"
+~~~
 
 The scripted agent repeats a failing command. After the third identical failure on an unchanged workspace, the detector raises warnings and the next observation carries a hint:
 
@@ -121,6 +168,9 @@ The scripted agent repeats a failing command. After the third identical failure 
 
 Result: {'reason': 'final_answer', 'final': 'Fixed the divide-by-zero; script prints 5.0.'}
 ~~~
+
+For a separate demonstration of sandbox restrictions, run
+`python examples/demo_docker.py` in a fresh checkout. It writes `runs/docker-demo.ndjson`.
 
 ### Example: tamper detection
 
@@ -317,7 +367,7 @@ The manifest (`<session>.manifest.json`) is written when a session closes and re
 
 ~~~bash
 pip install "agentboxx[ui]"                # the player uses the optional rich package
-agentbox replay runs/agent-demo.ndjson
+agentbox replay runs/demo.ndjson
 ~~~
 
 | Key | Action |
