@@ -19,6 +19,7 @@ def main():
         ".github/actions/verify/action.yml",
         "docs/schema.json",
         "docs/manifest.schema.json",
+        "docs/cli.md",
         "examples/benchmark_detector.py",
         "examples/demo_agent.py",
         "examples/demo_agent_loop.py",

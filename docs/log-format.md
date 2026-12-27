@@ -1,6 +1,10 @@
 # Log format (version 0.1)
 
-A session produces two files: `<session>.ndjson` (the log) and `<session>.manifest.json` (written when the session closes). The format is meant to be verifiable without agentbox: `examples/verify_standalone.py` is an independent implementation of this page using only the Python standard library, and `docs/schema.json` and `docs/manifest.schema.json` describe the JSON shapes.
+The recorder writes events to `<session>.ndjson`. On close it writes
+`<session>.manifest.json` and, when an Ed25519 key is configured,
+`<session>.receipt.json`. The [standalone verifier](../examples/verify_standalone.py)
+can check a log without installing Agentboxx. The [record schema](schema.json)
+and [manifest schema](manifest.schema.json) describe the JSON shapes.
 
 ## Records
 
@@ -221,7 +225,8 @@ shows the start time in UTC so the two timestamps are directly comparable.
 
 ## Run receipts (Ed25519)
 
-For third-party verification without sharing symmetric secrets, Agentbox generates an asymmetric Ed25519 receipt when closing a session:
+For third-party verification, the recorder signs a receipt with the
+Ed25519 private key loaded at session creation. The receipt has this shape.
 
 ~~~json
 {
@@ -242,28 +247,28 @@ For third-party verification without sharing symmetric secrets, Agentbox generat
 
 `signature` is `ed25519_sign(private_key, canon(payload))`. The receipt sits next to the log as `<session>.receipt.json`.
 
-If no Ed25519 private key is found when closing a session, `Recorder.close()` records `receipt_created: false` (`receipt_skipped_reason: "no_ed25519_key"`) in `session.end` and emits a warning. Pass `Recorder(..., require_receipt=True)` to raise a `RuntimeError` instead of closing without a receipt.
+Supply `ed25519_key_path`, set `AGENTBOX_ED25519_KEY` or use the default
+`~/.agentbox/ed25519.key`, in that order of precedence. With no key configured,
+ordinary close records `receipt_created: false` and
+`receipt_skipped_reason: "no_ed25519_key"` in `session.end` and emits a warning.
+`Recorder(..., require_receipt=True)` rejects a missing key at construction.
+If an explicit key path is invalid, loading it can itself raise an error.
 
 ### Public-key verification
 
 Auditors verify the receipt with only the public key:
-1. Load public key from `ed25519.pub` or hex string.
+1. Obtain the trusted signer's public key independently and load it from `ed25519.pub` or a hex string.
 2. Verify `signature` over `canon(payload)` using Ed25519.
 3. Retrace the hash chain of `<session>.ndjson`: ensure every record's `hash` equals `sha256(prev_hash + sha256(canon(event)))`.
 4. Ensure the total records and final hash match `payload.record_count` and `payload.final_hash`.
 
 Before verifying the Ed25519 signature, the verifier rejects low-order public keys to protect against weak-point and signature malleability-related edge cases.
 
-CLI verification:
+After [recording the local example](../README.md#record-and-verify-a-local-session)
+with a keypair, verify its receipt from the checkout.
 ~~~bash
-# Generate keypair
-agentbox keygen
-
-# Verify run receipt using public key
-agentbox verify runs/example.ndjson --receipt runs/example.receipt.json --pubkey ~/.agentbox/ed25519.pub
-
-# Standalone verification (zero-dependency / standard library)
-python examples/verify_standalone.py runs/example.ndjson --receipt runs/example.receipt.json --pubkey ~/.agentbox/ed25519.pub
+agentbox verify runs/demo.ndjson --receipt runs/demo.receipt.json --pubkey "$HOME/.agentbox/ed25519.pub"
+python examples/verify_standalone.py runs/demo.ndjson --receipt runs/demo.receipt.json --pubkey "$HOME/.agentbox/ed25519.pub"
 ~~~
 
 ## Verification
@@ -303,7 +308,7 @@ Check the records first, then the manifest:
 
 ## Limits
 
-- **HMAC is symmetric.** Anyone who holds the key can create a valid log or manifest, and only people holding the key can verify. Public-key signing is planned.
+- **HMAC is symmetric.** Anyone holding the shared key can create or verify HMAC signatures. [Ed25519 receipts](#run-receipts-ed25519) let auditors check the log chain with a trusted public key. Receipt verification does not check the HMAC manifest.
 - **Deleting the tail and the manifest** is reported as incomplete, not tampered, because it looks like a crash.
 - **`ts` is a clock reading**, not proof of when something happened.
 - **A valid log shows that records were not changed after writing.** It does not show that the agent's work was correct or that nothing bypassed the recorder.

@@ -354,12 +354,21 @@ must enforce their own limits before starting external tools.
 
 | Result | Exit code | Meaning |
 |---|---|---|
-| `OK` | 0 | Chain, signatures and the closing manifest all match |
-| `TAMPERED` | 1 | A record was edited, removed or reordered, or the log no longer matches its signed manifest |
-| `INCOMPLETE` | 2 | The log is intact so far but was never closed: a crash, a running session, or a removed tail |
-| *(error)* | 3 | The file is missing, empty, a directory or unreadable. This is not a verdict on the log, and `report` uses the same code |
+| `OK` | 0 | The selected checks passed. A recovered session may still be interrupted. |
+| Verification failed | 1 | The evidence failed a check, for example because the key is wrong or a record changed. |
+| `INCOMPLETE` | 2 | Required evidence is missing, such as a closing manifest or a requested receipt. |
+| Input error | 3 | The CLI could not run the check. Check the file and key paths. |
 
-The manifest (`<session>.manifest.json`) is written when a session closes and records the final record count and hash, signed with the same key. The verifier requires the manifest: a closed session whose manifest is missing is reported as `INCOMPLETE`, and a truncated log whose manifest is still present is reported as `TAMPERED`. Anyone holding the symmetric signing key can verify HMAC signatures. For third-party and customer verification, Agentbox generates an asymmetric Ed25519 run receipt (`<session>.receipt.json`) on close. Auditors holding only the public key can verify that the run was executed and finalized by the keyholder without holding the private signing secret.
+For a plain log, `agentbox verify` uses the original HMAC key to check the
+chain, record signatures and closing manifest. The manifest records the
+final record count and hash. A missing manifest gives exit 2 even when
+`session.end` is present.
+
+For third-party verification, configure an Ed25519 key **before recording**.
+The recorder writes `<session>.receipt.json` on close. Use `--pubkey` with
+a trusted public key to verify the signed receipt and log chain without
+sharing the HMAC secret. [CLI reference](docs/cli.md#agentbox-verify)
+explains key selection and archive verification.
 
 ## Replay a session in the terminal
 
@@ -387,12 +396,15 @@ The header shows a dot per step (failed steps in red) and a badge: `VERIFIED ✓
 |---|---|
 | `loop.exact` | The same command was repeated on an unchanged workspace |
 | `loop.error_repeat` | The same normalized error keeps recurring |
-| `loop.no_progress` | Several steps failed while no files changed |
-| `loop.cycle` | The agent alternates between the same few commands |
-| `semantic_loop` | The agent's thoughts are semantically repeating (circular reasoning) |
-| `goal_drift` | The agent's actions have diverged from the original goal |
+| `loop.no_progress` | The workspace stayed unchanged across several mostly failing steps |
+| `loop.cycle` | A sequence of two or three command fingerprints repeated |
+| `semantic_loop` | Consecutive nonempty thought texts have high similarity |
+| `goal_drift` | Several thought texts have low similarity to the configured goal |
 
-Warnings become hints for the model. Critical severity (for example five identical repeats) stops the run. See [docs/detection.md](docs/detection.md) for complete details on thresholds, config, and example log records.
+The recorder logs signals and returns them to the caller. The built-in
+`run_agent` loop passes warning hints to the model and stops on a critical
+signal. Custom loops choose their own response. See the
+[detection guide](docs/detection.md) for defaults and examples.
 
 ### Detector Scenario Test
 
@@ -455,14 +467,14 @@ The log format is documented in [docs/log-format.md](docs/log-format.md) and des
 - **Local backend (Dev-Only / Untrusted-Unsupported):** The local backend provides **no isolation boundary**. Commands execute with your host user privileges and could access host files or the signing key. It is strictly intended for local development, unit tests, and trusted experiments. Untrusted workloads are explicitly **unsupported** on the local backend. As a defense-in-depth safeguard, contract `assert_command` execution is refused on the local backend unless `allow_unsafe_host_exec=True` is explicitly specified (which emits a high-severity security warning).
 - **File & Contract Assertions:** Host-side file assertions use `_safe_resolve()`, `_safe_read()`, and `_safe_lstat()` to reject symlinks, FIFOs, device nodes, and path traversal escaping the workspace. Test suite files are integrity-hashed prior to agent execution to detect and record any tampering.
 - **Defense in depth:** Docker isolation is strong but not an absolute hypervisor boundary. In production or multi-tenant environments, run Docker inside disposable virtual machines.
-- **Log integrity:** Hash-chained records and Ed25519 run receipts prove that records were not altered, reordered, or forged after execution; they do not prove model intent and cannot capture operations that bypass the registered execution harness.
+- **Log integrity** depends on protecting signing keys and trusting the verification key. A valid receipt binds the recorded chain to its signer. It cannot establish model intent, task success or what happened outside the recorder.
 
 ## Limitations
 
 - Windows is supported and tested in CI (Python 3.11–3.14 on `windows-latest`). Process-tree termination uses `taskkill /F /T` to kill runaway commands and all their children. The Docker backend runs as user `1000:1000` in the container (override with `DockerSandbox(user=...)`); Docker Desktop with Linux containers is required. The local backend automatically discovers Git Bash (in Program Files, LocalAppData, or on PATH), using `python` instead of Unix `python3`.
 - Detector thresholds are initial values, not calibrated on real agent traces.
 - Network egress: outbound connections are filtered by domain and recorded as signed audit events; full HTTP/HTTPS request and response payload capture is not recorded.
-- No semantic drift detection yet; detection is command and state based.
+- Semantic detection uses supplied thought text. Goal drift requires a nonempty goal. Text similarity is a heuristic and cannot establish whether an action advances the task.
 - Error signatures cover Python, Node.js, Go, Rust, Java and Ruby. Other languages use a generic fallback.
 
 ## Roadmap
