@@ -5,12 +5,10 @@ Agentboxx is a tamper-evident flight recorder and security isolation harness for
 ## Supported Versions
 
 Only the current minor release series and the `main` branch receive security patches.
-
-| Version | Supported          | Security Notes |
-| ------- | ------------------ | -------------- |
-| 0.3.x   | :white_check_mark: | Current release (Docker sandbox, egress proxy, task contracts, Ed25519 receipts) |
-| < 0.3   | :x:                | Unsupported; please upgrade to 0.3.0+ |
-| main    | :white_check_mark: | Development branch |
+Use `agentbox --version` to check your installation. Compare its major and
+minor numbers with the [latest stable release](https://github.com/Agentboxx-dev/Agentboxx/releases/latest).
+When a new minor series becomes current, upgrade to that series to continue
+receiving security fixes.
 
 ---
 
