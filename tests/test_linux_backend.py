@@ -86,6 +86,14 @@ def isolated(tmp_path, helper):
     return backend
 
 
+def test_utf8_capture_in_linux_sandbox(isolated):
+    obs = isolated.run(r"printf '%1899s\342\202\254' ''")
+    assert obs["exit_code"] == 0
+    assert obs["stdout"]["text"] == " " * 1899 + "€"
+    assert obs["stdout"]["total_bytes"] == 1902
+    assert not obs["stdout"]["truncated"]
+
+
 def test_network_blocked(isolated):
     if not Path("/usr/bin/python3").exists():
         pytest.skip("network probe needs /usr/bin/python3")
