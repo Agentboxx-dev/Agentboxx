@@ -63,6 +63,20 @@ Without discussion in the issue first, PRs should not:
 - **Tests must not need the network or API keys.** Use a fake client for external services. Tests that need Docker must skip cleanly when it is unavailable.
 - **Report exact numbers.** Paste the final line of `pytest -q` from your own run, and the number of tests you added. Don't round, estimate, or copy a count from another environment.
 
+### Contract symlink tests on Windows
+
+Six contract security tests need permission to create real file and directory
+symlinks. To check coverage, run
+
+```sh
+python -m pytest -vv -rs tests/test_contract_primitives.py tests/test_contract_safety.py -k symlink
+```
+
+On a restricted Windows machine, WinError 1314 during link creation skips
+the affected cases. Report those skips separately. They provide no evidence
+that the contract rejected the links. GitHub Actions treats the same error
+as a failure. Confirm all six cases pass on Windows and Linux before merging.
+
 ## Project invariants
 
 These are the things that make the logs trustworthy:
