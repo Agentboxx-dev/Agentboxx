@@ -1,0 +1,139 @@
+name: Build and publish agentboxx-fast
+
+on:
+  push:
+    branches: ['release/**']
+    paths: &fast-paths
+      - .github/workflows/publish-fast.yml
+      - rust/agentbox-fast/**
+      - tests/test_fast_parity.py
+      - pyproject.toml
+  pull_request:
+    paths: *fast-paths
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Accelerator version to publish from main (without v)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux
+            os: ubuntu-latest
+            compatibility: '2_28'
+            target: x86_64-unknown-linux-gnu
+          - platform: alpine
+            os: ubuntu-latest
+            compatibility: musllinux_1_2
+            target: x86_64-unknown-linux-musl
+          - platform: windows
+            os: windows-latest
+            compatibility: 'off'
+            target: x86_64-pc-windows-msvc
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
+        with:
+          maturin-version: v1.17.1
+          target: ${{ matrix.target }}
+          manylinux: ${{ matrix.compatibility }}
+          args: --release --locked --manifest-path rust/agentbox-fast/Cargo.toml --out dist
+      - name: Check the single wheel and requested version
+        shell: bash
+        env:
+          REQUESTED: ${{ inputs.version }}
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          import os, tomllib
+          version = tomllib.loads(Path("rust/agentbox-fast/pyproject.toml").read_text())["project"]["version"]
+          wheel, = Path("dist").iterdir()
+          if not wheel.match(f"agentboxx_fast-{version}-cp310-abi3-*.whl"):
+              raise SystemExit(f"Unexpected artifact {wheel}")
+          if os.environ["GITHUB_EVENT_NAME"] == "workflow_dispatch" and os.environ["REQUESTED"] != version:
+              raise SystemExit("Requested version does not match the accelerator")
+          PY
+          python -m pip install twine
+          python -m twine check --strict dist/*.whl
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fast-${{ matrix.platform }}
+          path: dist/*.whl
+          if-no-files-found: error
+
+  test:
+    needs: build
+    strategy: &matrix
+      fail-fast: false
+      matrix:
+        platform: [linux, alpine, windows]
+        python: ['3.10', '3.11', '3.12', '3.13', '3.14']
+    runs-on: ${{ matrix.platform == 'windows' && 'windows-latest' || 'ubuntu-latest' }}
+    env:
+      SOURCE: staged
+    steps: &check-wheel
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: fast-${{ matrix.platform }}
+          path: dist
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        if: matrix.platform != 'alpine'
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Use Git Bash for the recorder tests
+        if: runner.os == 'Windows'
+        run: echo "C:\Program Files\Git\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+      - if: matrix.platform != 'alpine'
+        run: python rust/agentbox-fast/check_install.py ${{ env.SOURCE }}
+      - if: matrix.platform == 'alpine'
+        run: |
+          docker run --rm -v "$PWD:/repo:ro" -w /repo -e SOURCE python:${{ matrix.python }}-alpine \
+            sh -ec 'apk add --no-cache bash && python rust/agentbox-fast/check_install.py "$SOURCE"'
+
+  publish:
+    needs: test
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.repository == 'Agentboxx-dev/Agentboxx'
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi-fast
+      url: https://pypi.org/project/agentboxx-fast/
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: fast-*
+          merge-multiple: true
+          path: dist
+      - name: Require all three tested wheels
+        run: |
+          test "$(find dist -type f | wc -l)" = 3
+          test -f dist/*-manylinux*x86_64.whl
+          test -f dist/*-musllinux*x86_64.whl
+          test -f dist/*-win_amd64.whl
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+
+  verify-public:
+    needs: publish
+    strategy: *matrix
+    runs-on: ${{ matrix.platform == 'windows' && 'windows-latest' || 'ubuntu-latest' }}
+    env:
+      SOURCE: public
+    steps: *check-wheel
