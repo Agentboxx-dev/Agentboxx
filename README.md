@@ -17,7 +17,7 @@
 > **Demo:** `agentbox demo` runs a scripted stuck-agent scenario locally (no Docker, no API key). To re-record the terminal GIF, see [`docs/RECORDING.md`](docs/RECORDING.md).
 
 > [!NOTE]
-> **v0.5.0.** Package on [PyPI](https://pypi.org/project/agentboxx/) (`pip install agentboxx`). Tested with sandboxed execution, cryptographic signing, loop detection, and live model execution. Interfaces may evolve before v1.0. Known gaps are listed under [Limitations](#limitations).
+> **v0.5.1** checks contract budgets before launching commands and prevents new work after a recorder closes. See [Upgrading from v0.5.0](#upgrading-from-v050) and the [changelog](CHANGELOG.md). Interfaces may evolve before v1.0. See [Limitations](#limitations).
 
 ---
 
@@ -54,6 +54,29 @@ Already using LangSmith, Langfuse or a cloud sandbox such as E2B? See [how agent
 | `executor.py` | Command execution, process-tree termination, workspace hashing |
 | `recorder.py` | Main API: `Recorder.run()`, `record_step()`, `record_tool_call()` |
 | `agent.py` | ReAct-style agent loop that injects detector hints back into observations |
+
+## Upgrading from v0.5.0
+
+Once v0.5.1 is available on [PyPI](https://pypi.org/project/agentboxx/),
+run these commands in the environment that runs your agent.
+
+~~~bash
+python -m pip install --upgrade "agentboxx==0.5.1"
+python -m pip check
+agentbox --version
+~~~
+
+Expect `agentbox 0.5.1`. Restart long-running workers so they load the new
+code. Keep existing logs with their manifests and receipts. Continue to
+use the original verification keys from trusted storage. No log conversion
+is needed.
+
+- Start a new recorder for new work after closure. If `close()` fails,
+  [preserve the evidence and check cleanup](docs/log-format.md#if-finalization-fails).
+- Handle `blocked=True` from `Recorder.run`. A budget refusal records a
+  [signed verdict](docs/log-format.md#contract-stops) without running the command.
+- If you validate recovered sessions, refresh your copy of the
+  [manifest schema](docs/manifest.schema.json) to accept `interrupted`.
 
 ## Quick start
 
