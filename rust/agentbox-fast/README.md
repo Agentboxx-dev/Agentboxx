@@ -5,10 +5,28 @@ secret redaction. The base install (`python -m pip install agentboxx`) uses
 `cryptography` and includes Python implementations of both operations.
 It does not require this extension or a Rust compiler.
 
+## Install the optional extra
+
+On an index with a compatible wheel, use the extra to install both Agentboxx
+and the extension in a fresh environment.
+
+~~~bash
+python -m pip install --only-binary=:all: "agentboxx[fast]==0.5.1"
+python -m pip check
+python -c "import _agentbox_fast as fast; print(fast.__file__)"
+~~~
+
+The 0.1.1 wheel targets are x86-64 Windows and x86-64 Linux with glibc 2.28+
+or musl 1.2+, on standard GIL-enabled CPython 3.10 through 3.14.
+Check [the available files](https://pypi.org/project/agentboxx-fast/0.1.1/#files)
+before relying on an index install. Other architectures, macOS, PyPy and
+free-threaded builds are outside this release matrix. Use the base install
+for the Python fallback.
+
 ## Install from a checkout
 
-The `fast` extra requires `agentboxx-fast>=0.1.1`. Until a compatible build
-is published on your package index, supply the extension explicitly. If pip
+The `fast` extra requires `agentboxx-fast>=0.1.1`. If your package index
+lacks a compatible build, supply the extension explicitly. If pip
 cannot resolve the extra, installation fails before the Python fallback can
 run. Omit the extra to use the base package.
 
@@ -23,9 +41,9 @@ python -c "import _agentbox_fast as fast; print(fast.__file__)"
 
 The extension targets the CPython 3.10 stable ABI (`cp310-abi3`) for standard
 GIL-enabled builds. Each wheel still needs a matching platform and architecture.
-The `fast-rust` CI job builds and tests the extension on Ubuntu with CPython
-3.12. The base package's Python test matrix does not establish native support.
-Check each target interpreter before distributing a wheel, including 3.14.
+The dedicated accelerator workflow checks each wheel across all five
+interpreter versions. The base package's test matrix alone cannot establish
+native support.
 
 ## Verify a staged wheel
 
