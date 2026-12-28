@@ -7,8 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-28
+
 ### Fixed
 
+- Closing a recorder stops new work. Late direct calls raise `RecorderClosedError`,
+  and the LangChain and OpenAI Agents adapters ignore late callbacks.
+  `run_agent` returns the recorder's stop reason after automatic closure.
+- `Recorder.run` checks step, duration and deadline limits before launching a
+  command, including after an approval wait. A refusal records a signed
+  `contract.verdict` and `session.end` without adding a step for the command.
+- A failure while sealing a log still triggers sandbox cleanup. A second
+  `close()` reports the failed stages without repeating writes or cleanup.
+  See [finalization failures](docs/log-format.md#if-finalization-fails).
 - `Recorder(approver=...)` now accepts [direct approval callbacks](docs/policy.md#direct-recorder-callbacks)
   taking one request. Invalid decisions and callback errors deny execution.
   Existing handlers and two-argument policy callbacks retain their behavior.
@@ -28,6 +39,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Closed recorders no longer accumulate in process signal handlers. Overlapping
   sessions share handlers and preserve application replacements. Open sessions
   retain their normal [exit cleanup](docs/log-format.md#process-shutdown-and-signals).
+- `agentbox list` uses the signed step total for completed sessions, including
+  recorded tool calls.
+
+### Packaging and documentation
+
+- The optional `fast` extra now requires `agentboxx-fast>=0.1.1`. The extension
+  targets the CPython 3.10 stable ABI and builds on standard CPython 3.14.
+  See [local build and wheel checks](rust/agentbox-fast/README.md) if your
+  package index lacks a compatible wheel. The base dependencies are unchanged.
+- The source distribution includes the files needed to run its tests.
+  [Windows test instructions](CONTRIBUTING.md#contract-symlink-tests-on-windows)
+  explain how to distinguish missing link privileges from assertion failures.
+- The [quick start](README.md#quick-start) generates keys before recording
+  and verifies the resulting log and bundle. The [CLI reference](docs/cli.md)
+  documents commands, verification exit codes and recovery.
+
+### Deprecated
+
 - Deprecated `MicroVMSandbox`, which uses the same Docker launch path as `GVisorSandbox`.
   New logs distinguish requested and inspected runtimes and identify fallback.
   Update filters using the [runtime evidence fields](docs/log-format.md#container-runtime-evidence).
