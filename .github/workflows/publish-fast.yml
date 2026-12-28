@@ -104,8 +104,13 @@ jobs:
         run: python rust/agentbox-fast/check_install.py ${{ env.SOURCE }}
       - if: matrix.platform == 'alpine'
         run: |
+          # Older Alpine images bundle pip without SHA-256 maps in install reports.
           docker run --rm -v "$PWD:/repo:ro" -w /repo -e SOURCE python:${{ matrix.python }}-alpine \
-            sh -ec 'apk add --no-cache bash && python rust/agentbox-fast/check_install.py "$SOURCE"'
+            sh -ec '
+              apk add --no-cache bash
+              python -m pip --isolated install --only-binary=:all: "pip>=24"
+              python rust/agentbox-fast/check_install.py "$SOURCE"
+            '
 
   publish:
     needs: test
