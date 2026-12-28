@@ -85,8 +85,8 @@ The local demos run scripted commands on your host and need no Docker or model A
 Install the `agentboxx` package to get the `agentbox` CLI and Python module.
 
 Workspace hashing and secret redaction work without Rust. To try the optional
-`fast` extra, [build the accelerator from this checkout](rust/agentbox-fast/README.md).
-An index-only install requires a compatible `agentboxx-fast` distribution.
+`fast` extra, check the [wheel targets and installation instructions](rust/agentbox-fast/README.md).
+If your index lacks a compatible wheel, use the base install or build from source.
 
 ### Try a temporary session
 

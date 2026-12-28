@@ -1,5 +1,6 @@
 """Parity tests verifying _agentbox_fast matches pure-Python workspace_hash and redact."""
 from importlib.util import find_spec
+import inspect
 import os
 import re
 import time
@@ -20,6 +21,12 @@ def native():
 
     assert ws._agentbox_fast is rd._agentbox_fast is _agentbox_fast
     return _agentbox_fast
+
+
+def test_fast_exports_native_operations(native):
+    # A Python shim can pass the output comparisons without loading the wheel's binary.
+    assert inspect.isbuiltin(native.workspace_hash)
+    assert inspect.isbuiltin(native.redact_builtins)
 
 
 def test_workspace_hash_rust_python_parity(tmp_path, monkeypatch, native):

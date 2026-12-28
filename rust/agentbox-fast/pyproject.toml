@@ -6,8 +6,13 @@ build-backend = "maturin"
 name = "agentboxx-fast"
 version = "0.1.1"
 description = "Optional Rust acceleration for agentboxx"
+readme = "README.md"
 requires-python = ">=3.10"
-license = { text = "Apache-2.0" }
+license = "Apache-2.0"
+
+[project.urls]
+Repository = "https://github.com/Agentboxx-dev/Agentboxx"
+Issues = "https://github.com/Agentboxx-dev/Agentboxx/issues"
 
 [tool.maturin]
 features = ["extension-module"]
