@@ -5,6 +5,7 @@ on:
     branches: ['release/**']
     paths: &fast-paths
       - .github/workflows/publish-fast.yml
+      - .github/scripts/**
       - rust/agentbox-fast/**
       - tests/test_fast_parity.py
       - pyproject.toml
@@ -22,6 +23,9 @@ permissions:
 
 jobs:
   build:
+    permissions:
+      contents: read
+      actions: read
     strategy:
       fail-fast: false
       matrix:
@@ -46,33 +50,40 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
+      - name: Require an approved release source
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REQUESTED: ${{ inputs.version }}
+        run: python .github/scripts/release_guard.py agentboxx-fast
       - uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
         with:
           maturin-version: v1.17.1
           target: ${{ matrix.target }}
           manylinux: ${{ matrix.compatibility }}
           args: --release --locked --manifest-path rust/agentbox-fast/Cargo.toml --out dist
-      - name: Check the single wheel and requested version
+      - name: Check the version, wheel and embedded Rust SBOM
         shell: bash
-        env:
-          REQUESTED: ${{ inputs.version }}
         run: |
           python - <<'PY'
           from pathlib import Path
-          import os, tomllib
+          import json, tomllib, zipfile
           version = tomllib.loads(Path("rust/agentbox-fast/pyproject.toml").read_text())["project"]["version"]
           wheel, = Path("dist").iterdir()
           if not wheel.match(f"agentboxx_fast-{version}-cp310-abi3-*.whl"):
               raise SystemExit(f"Unexpected artifact {wheel}")
-          if os.environ["GITHUB_EVENT_NAME"] == "workflow_dispatch" and os.environ["REQUESTED"] != version:
-              raise SystemExit("Requested version does not match the accelerator")
+          with zipfile.ZipFile(wheel) as archive:
+              sbom, = [name for name in archive.namelist() if name.endswith(".cyclonedx.json")]
+              if json.loads(archive.read(sbom))["bomFormat"] != "CycloneDX":
+                  raise SystemExit("Missing native component inventory")
           PY
-          python -m pip install twine
+          python -m pip install twine==7.0.0
           python -m twine check --strict dist/*.whl
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: fast-${{ matrix.platform }}
           path: dist/*.whl
+          retention-days: 90
           if-no-files-found: error
 
   test:
@@ -116,6 +127,7 @@ jobs:
     needs: test
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.repository == 'Agentboxx-dev/Agentboxx'
     runs-on: ubuntu-latest
+    concurrency: pypi-fast
     environment:
       name: pypi-fast
       url: https://pypi.org/project/agentboxx-fast/
@@ -134,6 +146,8 @@ jobs:
           test -f dist/*-musllinux*x86_64.whl
           test -f dist/*-win_amd64.whl
       - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          attestations: true
 
   verify-public:
     needs: publish
