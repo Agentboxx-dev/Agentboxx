@@ -25,6 +25,8 @@ def main():
         "examples/demo_agent_loop.py",
         "examples/verify_standalone.py",
         "tests/conftest.py",
+        "scripts/soak_sessions.py",
+        "scripts/worker_resources.py",
     }
     required.update(p.relative_to(ROOT).as_posix() for p in (ROOT / "tests").glob("test_*.py"))
     with tarfile.open(args.sdist) as archive:
