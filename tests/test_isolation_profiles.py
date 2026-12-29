@@ -205,10 +205,20 @@ def test_deadline_spent_in_preflight_prevents_execution(tmp_path, daemon):
 def test_live_profile(tmp_path, profile, runtime):
     if not docker_available():
         pytest.skip("Docker unavailable")
+    # Windows container engines can respond to docker info with null Runtimes.
+    # Check the daemon OS, since the client and daemon can run on different hosts.
+    os_type = subprocess.check_output(
+        ["docker", "info", "--format", "{{.OSType}}"], text=True, timeout=15,
+    ).strip()
+    if os_type == "windows":
+        pytest.skip("Linux containers required, Docker is in Windows container mode")
+    assert os_type == "linux", f"Unexpected Docker daemon OS: {os_type!r}"
     runtimes = subprocess.check_output(
         ["docker", "info", "--format", "{{json .Runtimes}}"], text=True, timeout=15,
     )
-    if runtime not in json.loads(runtimes):
+    registered = json.loads(runtimes)
+    assert isinstance(registered, dict), "Linux daemon did not report its runtime map"
+    if runtime not in registered:
         pytest.skip(f"Docker has no {runtime} runtime")
     contract = TaskContract(assertions=[assert_command("test ! -w /workspace")])
     with recorder(tmp_path, profile, contract=contract) as rec:
