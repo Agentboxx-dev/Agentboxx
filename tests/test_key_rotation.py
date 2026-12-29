@@ -211,3 +211,16 @@ def test_ambiguous_configuration_is_rejected(tmp_path):
     with pytest.raises(ValueError):
         start(tmp_path, "test", None, OLD)
     assert not (tmp_path / "logs").exists()
+
+
+def test_changing_working_directory_cannot_select_trusted_files(tmp_path, monkeypatch):
+    files, public = provision(tmp_path, "local")
+    relative = SigningFiles(files.hmac_path.relative_to(tmp_path), files.private_path.relative_to(tmp_path))
+    provider = LocalSigningProvider({OLD: relative})
+    verifier = LocalVerificationProvider({OLD: public.relative_to(tmp_path)})
+    monkeypatch.chdir(tmp_path)
+    with pytest.raises(KeyUnavailable):
+        start(tmp_path, "test", provider, OLD)
+    with pytest.raises(KeyUnavailable):
+        verifier.public_key(OLD)
+    assert not (tmp_path / "logs").exists()
