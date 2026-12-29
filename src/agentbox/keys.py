@@ -83,7 +83,10 @@ class LocalVerificationProvider:
     def public_key(self, ref: KeyRef) -> Ed25519PublicKey:
         if ref not in self._revoked and ref in self._trusted:
             try:
-                path = self._trusted[ref].resolve(strict=True)
+                path = self._trusted[ref]
+                if not path.is_absolute():
+                    raise KeyUnavailable()
+                path = path.resolve(strict=True)
                 if path.is_file():
                     key = load_ed25519_public_key(path)
                     if isinstance(key, Ed25519PublicKey):
@@ -106,6 +109,8 @@ def _load_signing_keys(
         selected = provider.signing_keys(ref)
         paths = ()
         if isinstance(selected, SigningFiles):
+            if not selected.hmac_path.is_absolute() or not selected.private_path.is_absolute():
+                raise KeyUnavailable()
             paths = (selected.hmac_path.resolve(strict=True), selected.private_path.resolve(strict=True))
             if paths[0] == paths[1]:
                 raise KeyUnavailable()
