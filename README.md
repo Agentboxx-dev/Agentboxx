@@ -145,6 +145,9 @@ Keep the private key secret. Use your own trusted public key for both receipt
 checks, even when the archive contains a copy. If your home directory differs
 from `$HOME`, use the public key path printed by `keygen`.
 
+For host-managed signing identities, see [key rotation and historical
+verification](docs/key-rotation.md). The Python provider API is optional.
+
 ~~~bash
 python examples/demo_agent.py
 agentbox report runs/demo.ndjson
