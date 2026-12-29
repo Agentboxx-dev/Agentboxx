@@ -76,7 +76,8 @@ def _recording(method):
             self._require_open()
             self._owner = get_ident()
         try:
-            return method(self, *args, **kwargs)
+            with self.writer.operation():
+                return method(self, *args, **kwargs)
         finally:
             self._finish_operation()
 
@@ -957,6 +958,8 @@ class Recorder:
 
     def _finish_operation(self):
         with self._condition:
+            if self.writer.failed:
+                self._request_close("evidence_write_failed")
             if not self.closed:
                 self._owner = None
                 self._condition.notify_all()
@@ -975,43 +978,41 @@ class Recorder:
         # Only the close owner reaches here. Contract assertions may still need
         # the sandbox, so release it after the last attempt to seal the log.
         failures: list[tuple[str, BaseException]] = []
-        stage = "contract evaluation"
+        if self.writer.failed:
+            # An operation is already propagating its original storage error.
+            # Do not evaluate commands or append anything to an uncertain log.
+            self._cleanup(failures)
+            self._close_failures = ("evidence write", *(name for name, _ in failures))
+            return
+        stage = "log access"
         try:
-            if self.contract:
-                try:
-                    self._evaluate_contract()
-                except Exception as error:
-                    # No verdict write has started. Record the failed evaluation
-                    # without exposing exception text or fabricating results.
-                    failures.append((stage, error))
-                    self.contract_verdict = ContractVerdict(
-                        passed=False,
-                        summary="Contract evaluation failed",
-                        budget_exceeded=self._budget_exceeded,
-                    )
-                stage = "contract.verdict"
-                self.writer.append("contract.verdict", self.contract_verdict.to_dict())
-            stage = "session.end"
-            self._write_end()
-            stage = "manifest"
-            self.writer.write_manifest()
-            stage = "receipt"
-            self._finish_receipt()
+            with self.writer.operation():
+                if self.contract:
+                    stage = "contract evaluation"
+                    try:
+                        self._evaluate_contract()
+                    except Exception as error:
+                        # No verdict write has started. Record the failed evaluation
+                        # without exposing exception text or fabricating results.
+                        failures.append((stage, error))
+                        self.contract_verdict = ContractVerdict(
+                            passed=False,
+                            summary="Contract evaluation failed",
+                            budget_exceeded=self._budget_exceeded,
+                        )
+                    stage = "contract.verdict"
+                    self.writer.append("contract.verdict", self.contract_verdict.to_dict())
+                stage = "session.end"
+                self._write_end()
+                stage = "manifest"
+                self.writer.write_manifest()
+                stage = "receipt"
+                self._finish_receipt()
         except BaseException as error:
             # An append can fail after writing bytes. Never resume this sequence.
             failures.append((stage, error))
         finally:
-            try:
-                if self.sandbox is not None:
-                    self.sandbox.stop()
-            except BaseException as error:
-                failures.append(("sandbox.stop", error))
-            self._atexit_cleanup.recorder = None
-            _recorder_signals.unregister(self)
-            try:
-                atexit.unregister(self._atexit_cleanup)
-            except BaseException as error:
-                failures.append(("atexit.unregister", error))
+            self._cleanup(failures)
 
         if failures:
             # Retain no exceptions or tracebacks on the recorder.
@@ -1020,6 +1021,19 @@ class Recorder:
             if len(failures) > 1:
                 _note_close_failure(primary, self._close_failures[1:])
             raise primary
+
+    def _cleanup(self, failures: list[tuple[str, BaseException]]) -> None:
+        try:
+            if self.sandbox is not None:
+                self.sandbox.stop()
+        except BaseException as error:
+            failures.append(("sandbox.stop", error))
+        self._atexit_cleanup.recorder = None
+        _recorder_signals.unregister(self)
+        try:
+            atexit.unregister(self._atexit_cleanup)
+        except BaseException as error:
+            failures.append(("atexit.unregister", error))
 
     def _evaluate_contract(self) -> None:
         if self._isolation_refused:
