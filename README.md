@@ -400,6 +400,10 @@ a trusted public key to verify the signed receipt and log chain without
 sharing the HMAC secret. [CLI reference](docs/cli.md#agentbox-verify)
 explains key selection and archive verification.
 
+For long-term retention, see [archive and restore signed evidence](docs/evidence-retention.md).
+The optional Python API checks the log, manifest and receipt before
+upload and again during offline restoration.
+
 ## Replay a session in the terminal
 
 `agentbox replay <log>` is an interactive player: step through a run one frame at a time and see the thought, command, exit code, output, detector signals and sandbox resources for each step, with the verification result on screen. It is for debugging an agent that looped, hallucinated or crashed, and for auditors reading a run.
