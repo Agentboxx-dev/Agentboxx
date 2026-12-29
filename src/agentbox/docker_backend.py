@@ -97,6 +97,21 @@ class DockerSandbox:
             desc["egress"] = self.egress_policy.to_dict()
         return desc
 
+    def _isolation_args(self, network: str) -> list[str]:
+        """Shared container controls for manual and profiled launches."""
+        return [
+            "--network", network,
+            "--read-only",
+            "--tmpfs", "/tmp:rw,noexec,nosuid,size=64m,mode=1777",
+            "--cap-drop", "ALL",
+            "--security-opt", "no-new-privileges:true",
+            "--pids-limit", str(self.pids),
+            "--memory", self.memory, "--memory-swap", self.memory,
+            "--cpus", str(self.cpus),
+            "--user", self.user,
+            "-e", "HOME=/tmp",
+        ]
+
     def start(self) -> None:
         """Start the Docker container and background event watcher.
 
@@ -113,16 +128,7 @@ class DockerSandbox:
         network = "bridge" if (self.egress_policy and self.network == "none") else self.network
         cmd = [
             "docker", "run", "-d", "--rm", "--name", self.name,
-            "--network", network,
-            "--read-only",
-            "--tmpfs", "/tmp:rw,noexec,nosuid,size=64m,mode=1777",
-            "--cap-drop", "ALL",
-            "--security-opt", "no-new-privileges:true",
-            "--pids-limit", str(self.pids),
-            "--memory", self.memory, "--memory-swap", self.memory,
-            "--cpus", str(self.cpus),
-            "--user", self.user,
-            "-e", "HOME=/tmp",
+            *self._isolation_args(network),
         ]
         if self._egress_proxy:
             proxy_url = f"http://host.docker.internal:{self._egress_proxy.port}"

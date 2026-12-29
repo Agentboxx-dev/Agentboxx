@@ -4,6 +4,64 @@ Both Docker backends launch containers. Neither creates a guest VM or guarantees
 hardware isolation. If your deployment requires a VM boundary, provision and
 verify it independently before running agent commands.
 
+## Production profiles for Recorder.run
+
+Choose a profile when you need Agentboxx to check the container before
+each command. The recorder owns startup and cleanup.
+
+| `isolation_profile` | Required Docker runtime | Operator prerequisites |
+|---|---|---|
+| `"docker"` | `runc` | A trusted local Linux Docker Engine configured for `runc` and resource limits. |
+| `"gvisor"` | `runsc` | The same Docker controls plus [gVisor configured in the daemon](https://gvisor.dev/docs/user_guide/quick_start/docker/) under the exact name `runsc`. |
+
+Preload an approved `python:3.12-slim` image on the host. Profiles disable
+automatic pulls. Use a fresh, dedicated workspace with no credentials, hard
+links, nested mounts or concurrent host writers. Keep logs and signing keys
+outside it. The container uses the host UID and GID, or `1000:1000` when
+either ID is zero or unavailable. Give that identity workspace access.
+
+```python
+from agentbox import Recorder
+
+with Recorder("job-42", workspace="./job-42", isolation_profile="gvisor") as rec:
+    result = rec.run("python -V")
+    if result.get("blocked"):
+        print(rec.close_reason or "Command blocked by policy")
+    else:
+        print(result["observation"]["isolation"])
+```
+
+The first eligible command creates a container with an idle sleep process.
+Before each dispatch, Agentboxx inspects the full container ID used for
+`docker exec`. Docker must report a running container, the exact runtime,
+network mode `none`, a read-only root, unprivileged mode, all capabilities
+dropped, no added capabilities, no new privileges, the selected user, 512 MiB
+memory with no extra swap, one CPU, 128 PIDs and the expected workspace bind.
+The bind source must match the resolved absolute host path. Remote daemons
+and Docker Desktop path translation are outside this qualification.
+
+Missing or inconsistent evidence stops the session. The command receives a
+blocked result with synthetic exit code 126. No agent command runs after
+refusal, including contract commands at close. Otherwise, each command
+assertion uses a fresh container checked against the same profile, with the
+workspace mounted read-only. An assertion preflight failure fails the
+assertion. See [signed runtime evidence](log-format.md#container-runtime-evidence).
+
+This checks daemon configuration at dispatch time. Operators must trust the
+Docker client, daemon, runtime registration and image, and independently
+qualify kernel enforcement on their hosts. The profile applies to commands
+dispatched by the recorder. External SDK callbacks and `record_step` report
+work done elsewhere. They do not move that work into a container.
+
+To qualify a host with both runtimes, preload the image and run
+`python -m pytest -vv -rs tests/test_isolation_profiles.py -k live_profile`.
+Require **two passes and zero skips**. A missing runtime skips its live test.
+A registered runtime that fails admission fails the test.
+
+Omitting the profile retains local execution or the supplied manual sandbox.
+Combining a profile with `sandbox=` or passing an unknown profile raises
+`ValueError` before recording begins.
+
 ## Docker runtime selection
 
 | Class | What Agentboxx requests |

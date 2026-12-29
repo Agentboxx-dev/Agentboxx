@@ -434,6 +434,8 @@ def _isolation_label(iso: Dict[str, Any]) -> str:
     status = iso.get("runtime_status")
     if status == "requested":
         return f"{backend} requested ({iso.get('requested_runtime')})"
+    if status == "verified":
+        return f"{backend} (verified {iso.get('runtime')})"
     if status in ("inspected", "unknown"):
         fallback = " fallback" if iso.get("fallback") else ""
         runtime = iso.get("runtime") if status == "inspected" else "runtime unknown"

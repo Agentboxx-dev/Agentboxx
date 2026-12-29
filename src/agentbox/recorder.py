@@ -13,12 +13,13 @@ from weakref import WeakKeyDictionary
 from . import _recorder_signals
 from .contract import ContractVerdict, TaskContract
 from .executor import error_signature, fingerprint, run_command
+from .isolation import IsolationRefused, ProductionProfile
 from .loop_detector import LoopConfig, LoopDetector
 from .approval import ApprovalHandler, ApprovalRequest, _RecorderCallback
 from .policy import PolicyAction, SecurityPolicy
 from .redact import Redactor, merge_counts
 from .semantic_detector import SemanticDriftConfig, SemanticDriftDetector
-from .signer import ChainWriter, load_or_create_key, load_ed25519_private_key
+from .signer import DEFAULT_ED25519_KEY_PATH, ChainWriter, load_or_create_key, load_ed25519_private_key
 from .toolcall import MAX_PAYLOAD_BYTES, as_text, cap_payload, serialize, to_jsonable
 from .linux_backend import LocalLinuxSandbox
 from .workspace import workspace_hash
@@ -123,6 +124,8 @@ class Recorder:
         policy: SecurityPolicy | None = None,
         approver: ApprovalHandler | Callable | None = None,
         require_receipt: bool = False,
+        *,
+        isolation_profile: str | None = None,
     ) -> None:
         """Initialize a new recording session.
 
@@ -148,7 +151,20 @@ class Recorder:
                 and returning a bool, (bool, rationale string), or ApprovalDecision.
             require_receipt: If True, raise RuntimeError when no Ed25519 private key is
                 available instead of closing without a signed run receipt.
+            isolation_profile: Select "docker" or "gvisor" for checked command dispatch.
+                Mutually exclusive with a manually managed sandbox.
         """
+        self.log_path = Path(log_dir) / f"{session_id}.ndjson"
+        self._profile = None
+        self._isolation_refused = False
+        if isolation_profile is not None:
+            if sandbox is not None:
+                raise ValueError("Do not combine isolation_profile with sandbox")
+            self._profile = ProductionProfile(isolation_profile, workspace, [
+                self.log_path, Path(key_path or Path.home() / ".agentbox/key"),
+                Path(ed25519_key_path or os.getenv("AGENTBOX_ED25519_KEY") or DEFAULT_ED25519_KEY_PATH),
+            ])
+            sandbox = self._profile
         self.session_id, self.workspace, self.sandbox = (
             session_id,
             workspace,
@@ -166,7 +182,6 @@ class Recorder:
             self.approver = _RecorderCallback(approver)
         else:
             raise TypeError("approver must be an ApprovalHandler or a callable")
-        self.log_path = Path(log_dir) / f"{session_id}.ndjson"
         if isinstance(sandbox, LocalLinuxSandbox):
             sandbox.protect(self.log_path, key_path or Path.home() / ".agentbox/key",
                             ed25519_key_path or os.getenv("AGENTBOX_ED25519_KEY")
@@ -550,11 +565,15 @@ class Recorder:
 
     def _budget_refusal(self, command: str, violation: dict[str, Any]) -> dict[str, Any]:
         """Return a simulated observation. Only the verdict and stop enter the log."""
-        command, redactions = self._redactor.redact(command)
         limit = violation["limit"]
+        result = self._refusal(command, "ContractBudgetExceeded", limit, f"Contract budget exhausted ({limit}).")
+        result["budget_exceeded"] = violation.copy()
+        return result
+
+    def _refusal(self, command: str, kind: str, reason: str, message: str) -> dict[str, Any]:
+        command, redactions = self._redactor.redact(command)
         return {
             "blocked": True,
-            "budget_exceeded": violation.copy(),
             "signals": [],
             "sandbox": None,
             "observation": {
@@ -564,9 +583,9 @@ class Recorder:
                 "timed_out": False,
                 "output_limit_exceeded": False,
                 "stdout": _make_stream_record(""),
-                "stderr": _make_stream_record(f"Contract budget exhausted ({limit})."),
-                "error_signature": f"ContractBudgetExceeded:{limit}",
-                "error_class": "ContractBudgetExceeded",
+                "stderr": _make_stream_record(message),
+                "error_signature": f"{kind}:{reason}",
+                "error_class": kind,
                 "workspace_hash": None,
                 "duration_ms": 0,
                 "redactions": redactions,
@@ -609,7 +628,25 @@ class Recorder:
             if blocked is not None:
                 return blocked
 
-        # Commit dispatch only after approval. A close during that wait wins.
+        sandbox = self.sandbox
+        if self._profile is not None:
+            self._require_open()
+            violation = self._enforce_contract_budgets(before_dispatch=True)
+            if violation:
+                return self._budget_refusal(command, violation)
+            try:
+                sandbox = self._profile.prepare()
+            except IsolationRefused as error:
+                self._isolation_refused = True
+                self.close(reason=f"isolation_refused:{error.reason}")
+                evidence = {**self._profile.describe(), "runtime": error.runtime,
+                            "runtime_status": error.status, "reason": error.reason}
+                self.writer.append("sandbox.refused", evidence)
+                result = self._refusal(command, "IsolationRefused", error.reason, str(error))
+                result["isolation"] = evidence
+                return result
+
+        # A close or budget expiry during approval or inspection wins.
         with self._condition:
             self._require_open()
             violation = self._enforce_contract_budgets(before_dispatch=True)
@@ -617,8 +654,11 @@ class Recorder:
                 self.step_index += 1
         if violation:
             return self._budget_refusal(command, violation)
-        if self.sandbox:
-            obs = self.sandbox.run(command, timeout_s)
+        if sandbox:
+            obs = sandbox.run(command, timeout_s)
+            if self._profile is not None:
+                obs["isolation"] = {**self._profile.describe(), "runtime": self._profile.runtime,
+                                    "runtime_status": "verified"}
         else:
             obs = run_command(command, self.workspace, timeout_s)
 
@@ -982,6 +1022,11 @@ class Recorder:
             raise primary
 
     def _evaluate_contract(self) -> None:
+        if self._isolation_refused:
+            self.contract_verdict = ContractVerdict(
+                passed=False, summary="Isolation refused before dispatch. Assertions skipped."
+            )
+            return
         self.contract_verdict = self.contract.evaluate(
             workspace=self.workspace,
             steps=self.step_index,

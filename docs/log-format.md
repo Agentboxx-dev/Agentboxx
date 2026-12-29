@@ -52,6 +52,7 @@ The first record has `prev_hash = GENESIS`. Every later record has `prev_hash` e
 | `analysis.signal` | A detector fired | `step_index`, `kind`, `severity`, `count`, `hint` |
 | `sandbox.resource` | Docker backend, after each step | `step_index`, `mem_bytes`, `mem_limit_bytes`, `mem_pct`, `cpu_pct`, `pids` |
 | `sandbox.crash` | OOM kill or stopped container | `step_index`, `kind`, `exit_code`, `running`, `oom_killed`, `oom_events` |
+| `sandbox.refused` | A production profile prevented dispatch | `profile`, `requested_runtime`, `runtime`, `runtime_status`, `fallback`, `reason` |
 | `network.egress` | Outbound request through egress proxy | `step_index`, `method`, `host`, `port`, `allowed`, `blocked_reason`, `ts` |
 | `policy.blocked` | A `SecurityPolicy` stopped a command before it ran (the command was **not** executed) | `step_index`, `command`, `command_fingerprint`, `action`, `rule`, `reason`, `matched`, `approval`, `thought`, `redactions`, optional `agent_id`, `tool`, `parent_step_index`, `usage` |
 | `policy.approved` | Authorization was granted. A subsequent `step` records execution if the final budget check permits dispatch. | same fields as `policy.blocked` |
@@ -64,6 +65,28 @@ The first record has `prev_hash = GENESIS`. Every later record has `prev_hash` e
 Commands, output and `thought` are redacted before they are hashed. `redactions` counts how many secrets were removed per pattern, never the values. `usage` holds token counts supplied by the caller; agentbox never computes them. A stream (`stdout`, `stderr`) holds `text` (the head and tail of the output), `total_bytes`, `truncated` and a `sha256` of the stored text.
 
 ### Container runtime evidence
+
+[Production profiles](sandboxing.md#production-profiles-for-recorderrun)
+record the request in `session.start.data.isolation` with `runtime: null`.
+Each admitted command records the matching Docker runtime and
+`runtime_status: verified` in `step.data.isolation`. This describes the
+daemon's report at dispatch time. A command can still fail. Profiles always
+set `fallback: false`.
+
+A failed preflight adds `sandbox.refused` with a reason code and one of
+the following statuses. Configuration fields describe the request.
+
+* `unavailable` means the workspace, launch or running state prevented use.
+* `unknown` means the container identity or inspection evidence was inconclusive.
+* `mismatch` means Docker reported a different runtime or unsafe controls.
+
+The refused command contributes no step. The recorder omits command text
+and raw Docker diagnostics from this event. A configured contract receives
+a failed verdict with assertions skipped. The normal terminal reason is
+`isolation_refused:<reason>`. For command assertions evaluated at normal
+close, read the separate runtime or refusal in the signed verdict details.
+
+### Manually selected runtimes
 
 For `GVisorSandbox` and its deprecated name `MicroVMSandbox`, `session.start.data.isolation`
 describes the sandbox at recorder creation. Before launch, `runtime_status` is
