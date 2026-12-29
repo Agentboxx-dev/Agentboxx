@@ -14,12 +14,16 @@ from . import _recorder_signals
 from .contract import ContractVerdict, TaskContract
 from .executor import error_signature, fingerprint, run_command
 from .isolation import IsolationRefused, ProductionProfile
+from .keys import KeyRef, SigningKeyProvider, _load_signing_keys
 from .loop_detector import LoopConfig, LoopDetector
 from .approval import ApprovalHandler, ApprovalRequest, _RecorderCallback
 from .policy import PolicyAction, SecurityPolicy
 from .redact import Redactor, merge_counts
 from .semantic_detector import SemanticDriftConfig, SemanticDriftDetector
-from .signer import DEFAULT_ED25519_KEY_PATH, ChainWriter, load_or_create_key, load_ed25519_private_key
+from .signer import (
+    DEFAULT_ED25519_KEY_PATH, ChainWriter, load_or_create_key, load_ed25519_private_key,
+    manifest_path, receipt_path,
+)
 from .toolcall import MAX_PAYLOAD_BYTES, as_text, cap_payload, serialize, to_jsonable
 from .linux_backend import LocalLinuxSandbox
 from .workspace import workspace_hash
@@ -127,6 +131,8 @@ class Recorder:
         require_receipt: bool = False,
         *,
         isolation_profile: str | None = None,
+        key_provider: SigningKeyProvider | None = None,
+        key_ref: KeyRef | None = None,
     ) -> None:
         """Initialize a new recording session.
 
@@ -154,17 +160,37 @@ class Recorder:
                 available instead of closing without a signed run receipt.
             isolation_profile: Select "docker" or "gvisor" for checked command dispatch.
                 Mutually exclusive with a manually managed sandbox.
+            key_provider: Resolve both signing keys once and require a receipt.
+                Cannot be mixed with local key path arguments.
+            key_ref: Trusted scope and version required with key_provider.
         """
         self.log_path = Path(log_dir) / f"{session_id}.ndjson"
         self._profile = None
         self._isolation_refused = False
-        if isolation_profile is not None:
-            if sandbox is not None:
-                raise ValueError("Do not combine isolation_profile with sandbox")
-            self._profile = ProductionProfile(isolation_profile, workspace, [
+        if isolation_profile is not None and sandbox is not None:
+            raise ValueError("Do not combine isolation_profile with sandbox")
+        keys = None
+        if key_provider is not None:
+            if not isinstance(key_ref, KeyRef) or key_path is not None or ed25519_key_path is not None:
+                raise ValueError("Use key_provider with a key_ref and no local key paths")
+            workspaces = (Path(workspace),)
+            mounted = getattr(sandbox, "workspace", None)
+            if mounted is not None:
+                workspaces += (Path(mounted),)
+            evidence = (self.log_path, manifest_path(self.log_path), receipt_path(self.log_path))
+            keys, files = _load_signing_keys(key_provider, key_ref, workspaces, evidence)
+            protected = [*evidence, *files]
+        elif key_ref is not None:
+            raise ValueError("key_ref requires a key_provider")
+        elif isolation_profile is not None or isinstance(sandbox, LocalLinuxSandbox):
+            default_ed = (DEFAULT_ED25519_KEY_PATH if isolation_profile is not None
+                          else Path.home() / ".agentbox/ed25519.key")
+            protected = [
                 self.log_path, Path(key_path or Path.home() / ".agentbox/key"),
-                Path(ed25519_key_path or os.getenv("AGENTBOX_ED25519_KEY") or DEFAULT_ED25519_KEY_PATH),
-            ])
+                Path(ed25519_key_path or os.getenv("AGENTBOX_ED25519_KEY") or default_ed),
+            ]
+        if isolation_profile is not None:
+            self._profile = ProductionProfile(isolation_profile, workspace, protected)
             sandbox = self._profile
         self.session_id, self.workspace, self.sandbox = (
             session_id,
@@ -184,11 +210,9 @@ class Recorder:
         else:
             raise TypeError("approver must be an ApprovalHandler or a callable")
         if isinstance(sandbox, LocalLinuxSandbox):
-            sandbox.protect(self.log_path, key_path or Path.home() / ".agentbox/key",
-                            ed25519_key_path or os.getenv("AGENTBOX_ED25519_KEY")
-                            or Path.home() / ".agentbox/ed25519.key")
-        self.ed25519_key = load_ed25519_private_key(ed25519_key_path)
-        self.require_receipt = bool(require_receipt)
+            sandbox.protect(*protected)
+        self.ed25519_key = keys.private_key if keys is not None else load_ed25519_private_key(ed25519_key_path)
+        self.require_receipt = keys is not None or bool(require_receipt)
         if self.require_receipt and self.ed25519_key is None:
             raise RuntimeError(
                 "agentbox: require_receipt=True, but no Ed25519 private key was found. "
@@ -197,7 +221,7 @@ class Recorder:
 
         self.writer = ChainWriter(
             self.log_path,
-            load_or_create_key(key_path),
+            keys.hmac_key if keys is not None else load_or_create_key(key_path),
             overwrite=overwrite,
             ed25519_key=self.ed25519_key,
         )
