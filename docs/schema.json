@@ -178,6 +178,32 @@
           "if": {
             "properties": {
               "event_type": {
+                "const": "sandbox.refused"
+              }
+            },
+            "required": ["event_type"]
+          },
+          "then": {
+            "properties": {
+              "data": {
+                "type": "object",
+                "required": ["profile", "requested_runtime", "runtime_status", "runtime", "reason", "fallback"],
+                "properties": {
+                  "profile": {"enum": ["docker", "gvisor"]},
+                  "requested_runtime": {"enum": ["runc", "runsc"]},
+                  "runtime_status": {"enum": ["unknown", "unavailable", "mismatch"]},
+                  "runtime": {"type": ["string", "null"]},
+                  "reason": {"type": "string", "minLength": 1},
+                  "fallback": {"const": false}
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "event_type": {
                 "const": "sandbox.crash"
               }
             },

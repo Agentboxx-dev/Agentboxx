@@ -248,20 +248,22 @@ class Assertion:
                         )
 
                     code = res.get("exit_code", 1)
+                    runtime = res.get("verified_runtime")
+                    boundary = f" (verified {runtime})" if runtime in ("runc", "runsc") else ""
                     if res.get("timed_out"):
                         return AssertionResult(
                             name=name, kind=self.kind, passed=False,
-                            details=f"Command timed out after {self.timeout_s}s in evaluation sandbox",
+                            details=f"Command timed out after {self.timeout_s}s in evaluation sandbox{boundary}",
                         )
                     if code == self.expected_exit_code:
                         return AssertionResult(
                             name=name, kind=self.kind, passed=True,
-                            details=f"Command exited with code {code} in evaluation sandbox",
+                            details=f"Command exited with code {code} in evaluation sandbox{boundary}",
                         )
                     out = (res.get("stderr") or res.get("stdout") or "").strip()[:200]
                     return AssertionResult(
                         name=name, kind=self.kind, passed=False,
-                        details=f"Exit code {code} != {self.expected_exit_code}: {out}",
+                        details=f"Exit code {code} != {self.expected_exit_code}{boundary}: {out}",
                     )
                 except Exception as e:
                     return AssertionResult(
