@@ -63,6 +63,12 @@ Without discussion in the issue first, PRs should not:
 - **Tests must not need the network or API keys.** Use a fake client for external services. Tests that need Docker must skip cleanly when it is unavailable.
 - **Report exact numbers.** Paste the final line of `pytest -q` from your own run, and the number of tests you added. Don't round, estimate, or copy a count from another environment.
 
+### Concurrent sessions
+
+Run `python -m pytest -q tests/test_session_soak.py` for the short concurrency
+and cleanup check. Follow the [session qualification guide](docs/session-soak.md)
+for a separate 72-hour run on a dedicated host.
+
 ### Contract symlink tests on Windows
 
 Six contract security tests need permission to create real file and directory
