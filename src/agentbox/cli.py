@@ -19,7 +19,6 @@ from .signer import (
     manifest_path,
     receipt_path,
     recover_log,
-    verify_file,
     verify_log,
     verify_receipt,
 )
@@ -775,41 +774,39 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def cmd_recover(args) -> int:
-    """Seal an abruptly terminated session log with session.recovered, manifest, and receipt."""
+    """Seal an interrupted log or finish sidecars for an existing terminal event."""
     _check_readable(args.logfile)
     log_path = Path(args.logfile)
 
     key = _read_hmac_key(getattr(args, "key", None))
 
-    # Pre-crash integrity verification
-    problems = verify_file(log_path, key)
-    if problems:
-        print("CANNOT RECOVER: log contains tampered or corrupt records prior to crash:")
-        for prob in problems:
-            print("  -", prob)
-        return EXIT_TAMPERED
-
     ed25519_key_path = getattr(args, "ed25519_key", None)
     try:
         ed_key = load_ed25519_private_key(ed25519_key_path)
-    except Exception as e:
-        if ed25519_key_path:
-            raise CliError(f"failed to load Ed25519 private key: {e}")
-        ed_key = None
+    except Exception as error:
+        raise CliError("failed to load Ed25519 private key") from error
 
     reason = getattr(args, "reason", None) or "interrupted"
     try:
-        _, manifest, _ = recover_log(
+        terminal, manifest, receipt = recover_log(
             log_path,
             key=key,
             ed25519_key=ed_key,
             reason=reason,
         )
-    except Exception as e:
-        raise CliError(f"recovery failed: {e}")
+    except ValueError:
+        print("CANNOT RECOVER: invalid chain, key, terminal records or sidecars. Preserve all evidence.")
+        return EXIT_TAMPERED
+    except (OSError, RuntimeError) as error:
+        raise CliError(f"recovery failed: {error}. Preserve the files and verify before retrying.") from error
 
     records = manifest["payload"]["records"]
-    print(f"OK: Session recovered ({records} records sealed with status 'interrupted').")
+    if terminal["event"]["event_type"] == "session.recovered":
+        print(f"OK: Session recovered ({records} records sealed with status 'interrupted').")
+    else:
+        print(f"OK: Existing session.end preserved ({records} records, HMAC manifest present).")
+    if receipt is None:
+        print("No Ed25519 receipt. Check any receipt requirement separately.")
     return EXIT_OK
 
 

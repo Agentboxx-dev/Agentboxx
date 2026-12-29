@@ -466,44 +466,62 @@ def recover_log(
     ed25519_key=None,
     reason: str = "interrupted",
 ) -> tuple[dict, dict, dict | None]:
-    """Recover an abruptly terminated session log.
-
-    Validates that the existing records are intact and untampered, appends a signed
-    'session.recovered' record, and writes signed manifest and receipt with status 'interrupted'.
-
-    Returns (recovery_record, manifest_dict, receipt_dict).
-    """
+    """Seal a stopped log once. Return the actual terminal record and sidecars."""
     path = Path(path)
-    problems = verify_file(path, key)
-    if problems:
-        raise ValueError(f"Cannot recover corrupt or tampered log: {'; '.join(problems)}")
+    with _storage.locked_log(path) as log:
+        try:
+            return _recover_locked(path, log, key, ed25519_key, reason)
+        except (KeyError, TypeError, AttributeError, UnicodeError, json.JSONDecodeError) as error:
+            raise ValueError("Cannot recover malformed evidence") from error
 
-    last_seq = 0
-    prev_hash = GENESIS
+
+def _recover_locked(path, log, key, ed25519_key, reason):
+    size = os.fstat(log.fileno()).st_size
+    mp, rp = manifest_path(path), receipt_path(path)
+    if not size:
+        raise ValueError("Cannot recover an empty log")
+    has_manifest, has_receipt = _storage.present(mp), _storage.present(rp)
+    problems, _ = verify_log(path, key)
+    if problems:
+        raise ValueError("Cannot recover corrupt or conflicting evidence")
+
     started_at = None
     session_id = path.stem
-    has_end = False
-
+    terminal = None
     with open(path, encoding="utf-8") as f:
-        for line in f:
-            line_str = line.strip()
-            if not line_str:
-                continue
-            try:
-                rec = json.loads(line_str)
-                ev = rec["event"]
-                last_seq = ev["seq"]
-                prev_hash = rec["hash"]
-                if started_at is None:
-                    started_at = ev.get("ts")
-                if ev.get("event_type") in ("session.end", "session.recovered"):
-                    has_end = True
-                if ev.get("event_type") == "session.start":
-                    session_id = ev.get("data", {}).get("session_id", session_id)
-            except (json.JSONDecodeError, KeyError):
-                continue
+        for number, line in enumerate(f, 1):
+            if terminal is not None or not line.endswith("\n"):
+                raise ValueError("Cannot recover records after a terminal event or an unterminated line")
+            rec = json.loads(line)
+            ev = rec["event"]
+            if number == 1:
+                if ev["event_type"] != "session.start":
+                    raise ValueError("Cannot recover without a session.start")
+                started_at = ev.get("ts")
+                session_id = ev["data"].get("session_id", session_id)
+            elif ev["event_type"] == "session.start":
+                raise ValueError("Cannot recover multiple sessions in one log")
+            if ev["event_type"] in ("session.end", "session.recovered"):
+                terminal = rec
 
-    if not has_end:
+    # Never sign over conflicting evidence, even when the surviving prefix verifies.
+    manifest = json.loads(mp.read_bytes()) if has_manifest else None
+    receipt = None
+    if terminal is None and (has_manifest or has_receipt):
+        raise ValueError("Cannot recover a nonterminal log with existing sidecars")
+    status = None if terminal and terminal["event"]["event_type"] == "session.end" else "interrupted"
+    if manifest is not None and manifest["payload"].get("status") != status:
+        raise ValueError("Cannot recover a conflicting manifest status")
+    if has_receipt:
+        if ed25519_key is None:
+            raise RuntimeError("Supply the original Ed25519 key to check the existing receipt")
+        problems, payload = verify_receipt(path, rp, ed25519_key.public_key())
+        if problems or payload.get("status") != status:
+            raise ValueError("Cannot recover with a conflicting receipt")
+        receipt = json.loads(rp.read_bytes())
+
+    if terminal is None:
+        last_seq, prev_hash = ev["seq"], rec["hash"]
         seq = last_seq + 1
         ts = time.time()
         event = {
@@ -521,20 +539,18 @@ def recover_log(
         }
         chain_hash = _sha((prev_hash + _sha(canon(event))).encode())
         sig = hmac.new(key, chain_hash.encode(), hashlib.sha256).hexdigest()
-        recovery_rec = {"event": event, "prev_hash": prev_hash, "hash": chain_hash, "sig": sig}
-        with open(path, "a", encoding="utf-8") as f:
-            f.write(json.dumps(recovery_rec, ensure_ascii=False) + "\n")
-            f.flush()
-            os.fsync(f.fileno())
-    else:
-        seq = last_seq
-        chain_hash = prev_hash
-        recovery_rec = {"event": {"seq": seq, "event_type": "session.recovered"}, "hash": chain_hash}
+        terminal = {"event": event, "prev_hash": prev_hash, "hash": chain_hash, "sig": sig}
+        _storage.append_record(path, terminal, size)
+    elif manifest is None:
+        # The original terminal write may have reached the page cache and
+        # then failed during sync. Retry the sync without repeating the record.
+        os.fsync(log.fileno())
 
-    manifest = write_manifest(path, key, records=seq, final_hash=chain_hash, status="interrupted")
-
-    receipt = None
-    if ed25519_key is not None:
+    seq, chain_hash = terminal["event"]["seq"], terminal["hash"]
+    if manifest is None:
+        manifest = write_manifest(path, key, records=seq, final_hash=chain_hash, status=status)
+    skipped = terminal["event"]["data"].get("receipt_created") is False
+    if receipt is None and ed25519_key is not None and not skipped:
         receipt = write_receipt(
             path,
             ed25519_key,
@@ -542,7 +558,7 @@ def recover_log(
             final_hash=chain_hash,
             session_id=session_id,
             started_at=started_at,
-            status="interrupted",
+            status=status,
         )
 
-    return recovery_rec, manifest, receipt
+    return terminal, manifest, receipt
