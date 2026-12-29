@@ -197,19 +197,52 @@ agentbox verify runs/demo.ndjson.gz
 agentbox recover LOGFILE [-k|--key FILE] [--ed25519-key FILE] [--reason REASON]
 ~~~
 
-Use only on a stopped writer's uncompressed log. Preserve the original
-log and sidecars first. **Recovery writes to the supplied paths.**
-It checks the chain with the original HMAC key (`~/.agentbox/key` by default).
-Corrupt records return 1 before sealing. An unusable HMAC key returns 3.
+**Recovery writes to the supplied paths.** Work on a copy of a stopped
+writer's uncompressed log. A verified chain can still describe an unfinished task.
 
-If the log lacks a terminal event, recovery appends `session.recovered`
-with the supplied reason (default `interrupted`). It writes a manifest
-with status `interrupted` even if a terminal record already exists.
-With an available Ed25519 private key it also writes a receipt. Use
-`--ed25519-key` for an explicit path, otherwise the recorder's environment
-and default key locations apply. Check the receipt separately if required.
-On success the CLI prints the sealed record count. Recovery cannot establish
-that the agent finished its task.
+1. Stop the writer and any automated retries. Preserve the entire evidence
+   directory, including partial files, with restricted access. Keep signing
+   keys separate. Restore free space and write permissions on a trusted local
+   filesystem before retrying.
+2. Copy the log and **all** matching sidecars to a private working directory
+   under their original names. Check the HMAC chain and any expected receipt
+   separately with the original keys. If verification already passes for all
+   required evidence, leave the files alone.
+3. Exit 2 identifies missing evidence. A missing tail can also mean deletion.
+   Compare against independent records and authorize recovery before sealing
+   the surviving prefix. For corrupt records, a partial manifest, conflicting
+   receipt or unexpected terminal history, stop and investigate. Never edit a
+   line or discard an existing sidecar to force a pass.
+4. Run recovery on the working copy. Verify again and retain both versions.
+   Start future work under a new session ID. Never resume the original writer.
+
+For example, on an authorized copy with HMAC evidence only, run each command
+separately and review its result before continuing.
+
+~~~bash
+agentbox verify review/job.ndjson --key keys/original
+agentbox recover review/job.ndjson --key keys/original --reason storage-interruption
+agentbox verify review/job.ndjson --key keys/original
+~~~
+
+For receipt-backed runs, check with `agentbox verify review/job.ndjson
+--pubkey keys/ed25519.pub`. Only a trusted signing host should run recovery
+with `--ed25519-key keys/ed25519.key`. The environment and default key
+locations also apply. Use the original key if a receipt exists. Recovery
+checks that receipt before writing. If the original end explicitly skipped
+a receipt, recovery preserves that decision. A missing required receipt
+still needs attention even after HMAC verification passes.
+
+| Last signed record | Recovery behavior |
+| --- | --- |
+| No terminal event | Append one `session.recovered` with the supplied reason (default `interrupted`) and seal the interrupted session. |
+| `session.recovered` | Keep the original reason and recovery time. Finish missing sidecars with interrupted status. |
+| `session.end` | Preserve the normal terminal record and omit interrupted status when rebuilding a missing manifest. |
+
+Retries reuse matching files. Recovery returns 1 for conflicting or malformed
+evidence and 3 for an input or storage error, including lock contention. On
+any write error inspect the files again, since a write may have reached disk.
+See [finalization failures](log-format.md#if-finalization-fails).
 
 ## `agentbox redact-test`
 

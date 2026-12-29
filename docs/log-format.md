@@ -193,6 +193,26 @@ failure without retrying an append, generating a replacement manifest or
 rerunning assertions. An existing `session.end` remains terminal even when
 a later sidecar write failed.
 
+An uncertain record write during an active operation closes the recorder
+to new work and releases its sandbox. It propagates the storage error and
+skips assertions and sealing. The recorder cannot safely add a failure
+event to a potentially torn chain. The log may contain a complete record,
+a partial record or only the earlier prefix. Use the
+[offline recovery procedure](cli.md#agentbox-recover).
+
+Recorder operations and recovery use nonblocking local file locks. A
+recorder that sees a changed log length refuses further dispatch. Keep one
+writer per log, stop it before recovery and prevent unrelated processes
+from modifying the evidence directory. These checks assume cooperative
+local processes. A size check cannot detect a same-length replacement.
+
+The writer syncs each record before advancing its sequence. It stages each
+sidecar in the destination directory and syncs the file before publication.
+Windows uses a rename. POSIX requires hard links and directory sync support.
+Each file is published separately. A crash can leave an unreferenced
+`.agentbox-*` file or only the manifest. Retain any such files with the
+original evidence. Filesystem and hardware durability still depend on the host.
+
 ### Manifest contents
 
 ~~~json
@@ -206,8 +226,10 @@ a later sidecar write failed.
 
 ### Interrupted sessions
 
-An ordinary close omits `payload.status`. Recovery writes `"status": "interrupted"`
-inside the signed manifest payload. This is the only supported status value.
+An ordinary close omits `payload.status`, including when recovery completes
+a missing manifest after `session.end`. A terminal `session.recovered` uses
+`"status": "interrupted"` inside the signed manifest payload. This is the only
+supported status value.
 Refresh cached copies of the [manifest schema](manifest.schema.json) to validate
 existing recovered manifests. Keep the signed files unchanged.
 
@@ -218,7 +240,7 @@ and can be set with `--reason`. The event's `ts` and `data.recovered_at` share
 the recovery host's clock reading in Unix seconds. The actual interruption
 time is unknown.
 
-When recovery has an Ed25519 private key, the receipt also includes
+When an interrupted session is sealed with an Ed25519 private key, the receipt also includes
 `payload.status` set to `"interrupted"`. Its `closed_at` records when the
 receipt was generated and can differ from `recovered_at`. Successful
 verification confirms the integrity of the recovered evidence without
