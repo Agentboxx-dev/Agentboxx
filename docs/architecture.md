@@ -59,6 +59,10 @@ See [agentbox-run](../rust/agentbox-run/README.md).
 
 ## Trust boundaries
 
+For deployment decisions, see the [threat model](threat-model.md). It
+distinguishes command admission from callback recording and explains the
+trust required for each backend and verification mode.
+
 | Component | Trust assumption | Responsibility |
 |---|---|---|
 | Recorder host | Trusted | Signing keys, evidence storage and execution controls |

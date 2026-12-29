@@ -38,7 +38,10 @@ If you cannot use GitHub Security Advisories, contact the maintainers directly a
 
 ## Scope & Trust Boundaries
 
-Agentboxx enforces three explicit trust zones:
+Use the [threat model](docs/threat-model.md) to identify what the host,
+workload and verifier must each protect. The [independent review brief](docs/security-review.md)
+lists the release artifacts, review questions and conditions for sign-off.
+Send sensitive findings through the private channels above.
 
 ### In-Scope Vulnerabilities
 - **Sandbox escapes:** Any technique allowing code inside the Docker sandbox to break out, write outside `/workspace`, or affect host files/processes.
