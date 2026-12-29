@@ -6,7 +6,6 @@ import os
 import shutil
 import tempfile
 import zipfile
-from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
@@ -158,47 +157,52 @@ def _stage(data: bytes, root: Path, trust: EvidenceTrust) -> Path:
     return log
 
 
-@contextmanager
-def _guard(message: str):
+def _guard(message, operation, *args):
     # Do not chain diagnostics that can contain credentials or untrusted data.
     try:
-        yield
+        return operation(*args)
     except Exception:
         pass
-    else:
-        return
     raise ArchiveError(message)
+
+
+def _snapshot(log_path, trust):
+    data = _pack(Path(log_path))
+    with tempfile.TemporaryDirectory(prefix="agentbox-check-") as tmp:
+        _stage(data, Path(tmp), trust)
+    return data
 
 
 def archive_session(
     log_path: str | Path, *, store: EvidenceStore, object_id: UUID, trust: EvidenceTrust,
 ) -> ArchiveRef:
     """Return a catalog reference only after exact read-back. Reuse the UUID on retry."""
-    with _guard("Cannot archive unverified evidence"):
-        _name(object_id)
-        data = _pack(Path(log_path))
-        with tempfile.TemporaryDirectory(prefix="agentbox-check-") as tmp:
-            _stage(data, Path(tmp), trust)
-    with _guard("Archive write failed. Preserve the source and retry with the same UUID"):
-        version = store.put_if_absent(object_id, data)
-    with _guard("Archive read-back failed. Preserve the source and check for conflicts"):
-        if store.read(object_id, version) != data:
-            raise ArchiveError("Conflicting archive")
+    _name(object_id)
+    data = _guard("Cannot archive unverified evidence", _snapshot, log_path, trust)
+    version = _guard("Archive write failed. Preserve the source and retry with the same UUID",
+                     store.put_if_absent, object_id, data)
+    restored = _guard("Archive read-back failed. Preserve the source",
+                      store.read, object_id, version)
+    if restored != data:
+        raise ArchiveError("Archive read-back conflict. Preserve both copies")
     return ArchiveRef(object_id, hashlib.sha256(data).hexdigest(), version)
+
+
+def _restore(ref, store, directory, trust):
+    data = store.read(ref.object_id, ref.version)
+    if len(data) > MAX_ARCHIVE_BYTES or hashlib.sha256(data).hexdigest() != ref.sha256:
+        raise ArchiveError("Archive digest mismatch")
+    root = Path(tempfile.mkdtemp(prefix="restore-", dir=directory))
+    try:
+        return _stage(data, root, trust)
+    except BaseException:
+        shutil.rmtree(root)
+        raise
 
 
 def restore_session(
     ref: ArchiveRef, *, store: EvidenceStore, directory: Path, trust: EvidenceTrust,
 ) -> Path:
     """Return a new private restore directory's log only after both verification passes."""
-    with _guard("Archive retrieval or verification failed"):
-        _name(ref.object_id)
-        data = store.read(ref.object_id, ref.version)
-        if len(data) > MAX_ARCHIVE_BYTES or hashlib.sha256(data).hexdigest() != ref.sha256:
-            raise ArchiveError("Archive digest mismatch")
-        root = Path(tempfile.mkdtemp(prefix="restore-", dir=directory))
-        try:
-            return _stage(data, root, trust)
-        except BaseException:
-            shutil.rmtree(root)
-            raise
+    _name(ref.object_id)
+    return _guard("Archive retrieval or verification failed", _restore, ref, store, directory, trust)
