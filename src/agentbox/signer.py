@@ -5,11 +5,14 @@ import json
 import os
 import time
 import uuid
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ed25519
+
+from . import _storage
 
 GENESIS = "0" * 64
 DEFAULT_ED25519_KEY_PATH = Path.home() / ".agentbox" / "ed25519.key"
@@ -152,18 +155,43 @@ class ChainWriter:
                 raise FileExistsError(
                     f"Log already exists: {self.path}. Use a new session id or pass overwrite=True.")
             self.path.write_text("")
-        manifest_path(self.path).unlink(missing_ok=True)   # never keep a stale manifest
-        receipt_path(self.path).unlink(missing_ok=True)    # never keep a stale receipt
+        for sidecar in (manifest_path(self.path), receipt_path(self.path)):
+            if overwrite:
+                sidecar.unlink(missing_ok=True)
+            elif _storage.present(sidecar):
+                raise FileExistsError(f"Evidence already exists: {sidecar}. Use a new session id.")
         self.key, self.seq, self.prev = key, 0, GENESIS
         self.ed25519_key = ed25519_key
         self.started_at = None
+        self._size = 0
+        self.failed = False
+
+    def _require_healthy(self):
+        if self.failed:
+            raise RuntimeError("Cannot resume a failed evidence writer")
+
+    @contextmanager
+    def operation(self):
+        """Hold off recovery during dispatch or finalization. Reject stale writers."""
+        self._require_healthy()
+        with ExitStack() as stack:
+            try:
+                log = stack.enter_context(_storage.locked_log(self.path))
+                if os.fstat(log.fileno()).st_size != self._size:
+                    raise OSError("Log changed outside this writer")
+            except BaseException:
+                self.failed = True
+                raise
+            yield
 
     def write_manifest(self):
         """Write the signed closing manifest. Call after the final record."""
+        self._require_healthy()
         write_manifest(self.path, self.key, self.seq, self.prev)
 
     def write_receipt(self, private_key=None, session_id: str | None = None) -> dict | None:
         """Write the Ed25519 run receipt if a private key is provided or configured."""
+        self._require_healthy()
         pk = private_key if private_key is not None else self.ed25519_key
         if not pk:
             return None
@@ -177,25 +205,28 @@ class ChainWriter:
         )
 
     def append(self, event_type: str, data: dict) -> dict:
-        self.seq += 1
+        self._require_healthy()
         ts = time.time()
-        if self.started_at is None:
-            self.started_at = ts
         event = {
             "schema_version": "0.1",
             "event_id": str(uuid.uuid4()),
             "event_type": event_type,
             "ts": ts,
-            "seq": self.seq,
+            "seq": self.seq + 1,
             "data": data,
         }
         chain_hash = _sha((self.prev + _sha(canon(event))).encode())
         sig = hmac.new(self.key, chain_hash.encode(), hashlib.sha256).hexdigest()
         record = {"event": event, "prev_hash": self.prev, "hash": chain_hash, "sig": sig}
-        with open(self.path, "a", encoding="utf-8") as f:
-            f.write(json.dumps(record, ensure_ascii=False) + "\n")
-            f.flush()
-            os.fsync(f.fileno())
+        try:
+            self._size = _storage.append_record(self.path, record, self._size)
+        except BaseException:
+            # The OS may already have written part or all of this record.
+            self.failed = True
+            raise
+        self.seq += 1
+        if self.started_at is None:
+            self.started_at = ts
         self.prev = chain_hash
         return record
 
@@ -221,8 +252,7 @@ def write_manifest(log_path, key: bytes, records: int, final_hash: str, status: 
         payload["status"] = status
     sig = hmac.new(key, canon(payload), hashlib.sha256).hexdigest()
     data = {"payload": payload, "sig": sig}
-    manifest_path(log_path).write_text(
-        json.dumps(data, indent=2), encoding="utf-8")
+    _storage.publish_json(manifest_path(log_path), data)
     return data
 
 
@@ -262,9 +292,7 @@ def write_receipt(
         payload["status"] = status
     sig = private_key.sign(canon(payload)).hex()
     receipt = {"payload": payload, "signature": sig}
-    receipt_path(log_path).write_text(
-        json.dumps(receipt, indent=2), encoding="utf-8"
-    )
+    _storage.publish_json(receipt_path(log_path), receipt)
     return receipt
 
 
