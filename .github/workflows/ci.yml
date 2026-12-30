@@ -13,7 +13,38 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install ruff
-      - run: ruff check src tests examples
+      - run: ruff check src tests examples scripts/check_upgrade.py scripts/crosscheck_go.py scripts/check_sdist.py
+  compatibility:
+    name: Wheel upgrades and SDKs (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Build and check the distribution pair
+        shell: bash
+        run: |
+          python -m pip install build==1.6.1 setuptools==84.2.1 wheel==0.48.0
+          python -m build --no-isolation
+          python scripts/check_sdist.py dist/*.tar.gz dist/*.whl
+      - name: Check clean installation and each supported upgrade
+        shell: bash
+        run: python scripts/check_upgrade.py dist/*.whl
+      - name: Exercise installed SDK adapters with offline callbacks
+        shell: bash
+        run: |
+          wheels=(dist/*.whl)
+          python -m pip install "${wheels[0]}[dev,langchain,openai-agents]"
+          python -m pip check
+          python -c "import agents.tracing, langchain_core.callbacks.base"
+          python -m pytest -q tests/test_compatibility.py tests/test_langchain_integration.py tests/test_openai_agents.py
   test:
     runs-on: ubuntu-latest
     strategy:
@@ -100,6 +131,13 @@ jobs:
         run: |
           python scripts/crosscheck_go.py verifiers/rust/target/release/agentbox-verify
           python scripts/crosscheck_rust.py verifiers/rust/target/release/agentbox-verify
+      - name: Run the historical vectors in the compiled WASM verifier
+        run: |
+          version=$(python -c 'import tomllib; print(next(p["version"] for p in tomllib.load(open("verifiers/rust/Cargo.lock", "rb"))["package"] if p["name"] == "wasm-bindgen"))')
+          cargo install wasm-bindgen-cli --locked --version "=$version" --root "$RUNNER_TEMP/bindgen"
+          "$RUNNER_TEMP/bindgen/bin/wasm-bindgen" --target nodejs --out-dir "$RUNNER_TEMP/wasm" \
+            verifiers/rust/target/wasm32-unknown-unknown/release/agentbox_verifier_wasm.wasm
+          node scripts/crosscheck_wasm.cjs "$RUNNER_TEMP/wasm/agentbox_verifier_wasm.js"
   fast-rust:
     runs-on: ubuntu-latest
     steps:
