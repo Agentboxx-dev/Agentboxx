@@ -1,6 +1,7 @@
 """Compare release CycloneDX reports with the actual Python or Cargo resolution."""
 
 import argparse
+import hashlib
 import json
 from pathlib import Path
 import subprocess
@@ -78,3 +79,6 @@ if __name__ == "__main__":
         if not wheel.match(f"agentboxx_fast-{version}-cp310-abi3-*.whl"):
             raise ValueError("Unexpected accelerator wheel")
         check_native(wheel_inventory(wheel), ("agentboxx-fast", version), cargo_packages(args.target))
+        digest = hashlib.sha256(wheel.read_bytes()).hexdigest()
+        wheel.with_suffix(".whl.sha256").write_text(digest + "\n", encoding="ascii")
+        print(f"Built {wheel.name} SHA256 {digest}")
