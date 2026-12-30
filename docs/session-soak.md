@@ -54,7 +54,14 @@ Do not combine separate runs or count skipped cases as passes.
 | Zero remaining direct child processes | Sample after every batch and again after the pool exits. |
 
 Linux uses procfs. Windows uses process counters, handle counts and a
-process snapshot. Descriptor and child counts measure cleanup after work.
+process snapshot. Windows can [reuse a parent process ID](https://learn.microsoft.com/en-us/windows/win32/cimwin32prov/win32-process#properties).
+For each matching parent ID, the monitor excludes processes created before
+the worker and processes that have exited. A live process with the same
+creation timestamp as the worker counts as a child. The monitor checks
+immediately, with no grace period. Access denial or a failed timing or
+liveness query fails the measurement.
+
+Descriptor and child counts measure cleanup after work.
 They exclude transient peaks and cannot detect reparented descendants.
 These thresholds are qualification criteria for this workload. They do
 not impose production limits.
