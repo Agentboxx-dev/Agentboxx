@@ -1,5 +1,6 @@
 # Repository-relative inputs used by the tests shipped in the source archive.
 include tests/conftest.py
+recursive-include tests/compatibility case.ndjson case.manifest.json case.receipt.json public.hex
 include scripts/soak_sessions.py
 include scripts/worker_resources.py
 include docs/schema.json

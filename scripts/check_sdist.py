@@ -29,6 +29,11 @@ def main():
         "scripts/worker_resources.py",
     }
     required.update(p.relative_to(ROOT).as_posix() for p in (ROOT / "tests").glob("test_*.py"))
+    required.update(
+        f"tests/compatibility/{version}/{filename}"
+        for version in ("0.5.0", "0.5.1")
+        for filename in ("case.ndjson", "case.manifest.json", "case.receipt.json", "public.hex")
+    )
     with tarfile.open(args.sdist) as archive:
         files = {PurePosixPath(m.name) for m in archive if m.isfile()}
     roots = {path.parts[0] for path in files}
