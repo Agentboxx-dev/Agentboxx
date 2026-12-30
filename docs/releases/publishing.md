@@ -61,6 +61,9 @@ matrix. The workflow repeats the matrix against PyPI after upload.
 
 ## Verification and recovery
 
+Follow the [dependency and evidence checklist](supply-chain.md) before
+sign-off and again after upload. A green base check does not clear extras.
+
 - Check the PyPI file list, file hashes and publishing attestations against
   the release workflow. Test a fresh install and an upgrade in clean
   environments. Verify a previous session and a new signed log.
