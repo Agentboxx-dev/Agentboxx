@@ -55,9 +55,24 @@ The publisher repeats those checks without checking out or building code.
 ## Optional accelerator
 
 Use `publish-fast.yml` on `main` with the accelerator version without a
-leading v. This is a separate manual operation. Check the three native
-wheels, their embedded CycloneDX inventories and the staged installation
-matrix. The workflow repeats the matrix against PyPI after upload.
+leading v. This is a separate manual operation. Use a new reviewed version.
+Do not dispatch again for 0.1.1 or add files to that approved release.
+
+1. On the PR, review the Windows x86-64, Linux glibc and musl x86-64,
+   Linux glibc ARM64 and macOS ARM64 builds. Check their locked Cargo
+   inventories and per-wheel SHA-256 files. All five targets must pass
+   clean staged installations on each CPython minor from 3.10 through 3.14.
+   Check the separate PyPI installs for the three advertised 0.1.1 targets.
+2. The transfer job checks the exact five tags, a single version and all
+   five hashes. The isolated publisher repeats the transfer and uploads
+   only wheels. Release builds produce their own hashes. Compare published
+   bytes with the artifacts from that release run.
+3. After upload, require all 25 public installations to pass on native
+   hosts with the same filenames and SHA-256 values as the staged wheels.
+   Review compiled imports, Python parity, attestations and inventories.
+   Record the run, commit, interpreter versions and hashes. Update approved
+   release evidence and the support list only after these checks pass.
+   Keep the Python fallback documented for unqualified targets.
 
 ## Verification and recovery
 
