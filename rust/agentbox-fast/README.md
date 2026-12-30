@@ -45,6 +45,24 @@ The dedicated accelerator workflow checks each wheel across all five
 interpreter versions. The base package's test matrix alone cannot establish
 native support.
 
+## Candidate targets
+
+The qualification workflow also builds Linux ARM64 (glibc 2.28+) on
+`ubuntu-24.04-arm` and Apple Silicon on `macos-15`. These are staged
+candidates for ARM servers and developer Macs. Use the base install on
+these platforms until a new accelerator release passes public verification.
+The macOS deployment tag identifies the build target. Testing on macOS 15
+alone cannot establish compatibility with every older OS release.
+
+For each target the workflow installs the published base extra into a
+fresh environment on each CPython minor from 3.10 through 3.14. A pip
+constraint selects the candidate only if the extra actually requests it.
+The checks verify the native interpreter architecture, wheel filename,
+origin, SHA-256, compiled exports and parity with Python. Current x86-64
+targets also run a separate clean PyPI install against the approved 0.1.1
+hashes. See the [release procedure](../../docs/releases/publishing.md#optional-accelerator)
+for the separate post-publication checks.
+
 ## Verify a staged wheel
 
 Build into an empty wheel directory from the repository root. The last
