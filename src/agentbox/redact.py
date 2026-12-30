@@ -125,7 +125,7 @@ def redact_value(obj, _under_secret_key: bool = False, _depth: int = 0):
         clean: dict = {}
         for k, v in obj.items():
             key, kc = redact(str(k))
-            val, vc = redact_value(v, bool(_SECRET_KEY.search(str(k))), _depth + 1)
+            val, vc = redact_value(v, _under_secret_key or bool(_SECRET_KEY.search(str(k))), _depth + 1)
             counts = merge_counts(counts, kc, vc)
             base, n = key, 2
             while key in clean:                      # two keys that redact to the same text
@@ -230,7 +230,7 @@ class Redactor:
             for k, v in obj.items():
                 key, kc = self.redact(str(k))
                 val, vc = self.redact_value(
-                    v, bool(_SECRET_KEY.search(str(k))), _depth + 1
+                    v, _under_secret_key or bool(_SECRET_KEY.search(str(k))), _depth + 1
                 )
                 counts = merge_counts(counts, kc, vc)
                 base, n = key, 2
