@@ -36,7 +36,16 @@ def invoke(root, *options):
 def test_concurrent_sessions_release_resources_and_keep_evidence_separate(tmp_path):
     root = tmp_path / "worker"
     completed = invoke(root, "--batches", "2")
-    assert completed.returncode == 0, (completed.stdout, completed.stderr)
+    if completed.returncode:
+        if not completed.stdout.strip():
+            pytest.fail(f"soak worker exited {completed.returncode} without a summary")
+        failed = json.loads(completed.stdout)
+        pytest.fail(f"soak worker exited {completed.returncode}: " + json.dumps({
+            key: failed.get(key) for key in (
+                "errors", "batches", "verified", "failures", "max_observed_children",
+                "max_observed_growth", "peak_rss_bytes", "final",
+            )
+        }))
     report = json.loads((root / "summary.json").read_bytes())
     assert report == json.loads(completed.stdout)
     assert report["os"] and report["elapsed_seconds"] > 0
@@ -95,6 +104,95 @@ def test_cleanup_budgets_are_inclusive(soak, handles, children, expected):
                   baseline={"descriptors": 100}, errors=[])
     soak.check_limits(dict(peak_rss_bytes=1024**2, descriptors=handles, children=children), report)
     assert report["errors"] == expected
+
+
+windows = pytest.mark.skipif(sys.platform != "win32", reason="Windows process snapshot")
+
+
+@windows
+def test_windows_snapshot_excludes_children_of_previous_pid_owner(soak, monkeypatch):
+    import worker_resources as resources
+
+    # Two processes inherited the same numeric parent PID from an earlier
+    # worker. A third was created in the same clock tick as this worker.
+    kernel = resources.kernel
+    worker = kernel.GetCurrentProcess()
+    started = {worker: 100, 11: 98, 12: 99, 13: 100}
+    entries = iter([11, 12, 13])
+    closed = []
+
+    def advance(snapshot, entry):
+        pid = next(entries, None)
+        if pid is None:
+            resources.ct.set_last_error(18)  # ERROR_NO_MORE_FILES
+            return False
+        entry._obj.pid = pid
+        entry._obj.parent = os.getpid()
+        return True
+
+    def times(handle, created, *unused):
+        created._obj.dwLowDateTime = started[handle]
+        return True
+
+    monkeypatch.setattr(kernel, "CreateToolhelp32Snapshot", lambda flags, pid: 99)
+    monkeypatch.setattr(kernel, "Process32FirstW", advance)
+    monkeypatch.setattr(kernel, "Process32NextW", advance)
+    monkeypatch.setattr(kernel, "OpenProcess", lambda access, inherit, pid: pid)
+    monkeypatch.setattr(kernel, "GetProcessTimes", times)
+    monkeypatch.setattr(kernel, "WaitForSingleObject", lambda handle, timeout: 258)
+    monkeypatch.setattr(kernel, "CloseHandle", closed.append)
+    assert resources.measure()["children"] == 1
+    assert sorted(closed) == [11, 12, 13, 99]
+
+
+@windows
+@pytest.mark.parametrize("stage", ["open", "times", "wait"])
+def test_windows_child_inspection_failure_is_not_a_pass(soak, monkeypatch, stage):
+    import worker_resources as resources
+
+    kernel = resources.kernel
+    closed = []
+
+    def fail(*args):
+        resources.ct.set_last_error(5)  # ERROR_ACCESS_DENIED
+        return 0xFFFFFFFF if stage == "wait" else 0
+
+    monkeypatch.setattr(kernel, "OpenProcess", fail if stage == "open" else lambda *args: 42)
+    monkeypatch.setattr(kernel, "GetProcessTimes", fail if stage == "times" else lambda *args: True)
+    monkeypatch.setattr(kernel, "WaitForSingleObject", fail)
+    monkeypatch.setattr(kernel, "CloseHandle", closed.append)
+    with pytest.raises(OSError) as exc:
+        resources._live_child(123, 0)
+    assert exc.value.winerror == 5
+    assert closed == ([] if stage == "open" else [42])
+
+
+@windows
+def test_windows_process_disappeared_after_snapshot(soak, monkeypatch):
+    import worker_resources as resources
+
+    def missing(*args):
+        resources.ct.set_last_error(87)  # ERROR_INVALID_PARAMETER
+        return None
+
+    monkeypatch.setattr(resources.kernel, "OpenProcess", missing)
+    assert not resources._live_child(123, 0)
+
+
+@windows
+def test_windows_child_lifetime(soak):
+    import worker_resources as resources
+
+    # Block on stdin so the child cannot exit before the first sample.
+    with subprocess.Popen([sys.executable, "-c", "import sys; sys.stdin.read()"],
+                          stdin=subprocess.PIPE) as child:
+        try:
+            assert resources.measure()["children"] >= 1
+        finally:
+            child.stdin.close()
+        assert child.wait(timeout=30) == 0
+        # Simulate a snapshot row for the now-exited process.
+        assert not resources._live_child(child.pid, 0)
 
 
 def test_missing_metrics_never_count_as_a_pass(tmp_path, monkeypatch, soak):
