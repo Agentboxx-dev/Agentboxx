@@ -92,6 +92,9 @@ def exercise(candidate, baseline, work):
         run(*pip, "install", candidate)
         run(cli, "keygen", "--dir", "keys")
     record(candidate, "after")
+    if not baseline:
+        # Run the operator guide against the clean wheel without checkout imports.
+        run(python, "-I", Path(__file__).resolve().parents[1] / "examples/operations_drill.py")
     if baseline:
         verify("before")
         if keys != snapshot(work / "keys") or any(

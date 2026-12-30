@@ -23,6 +23,7 @@ def main():
         "examples/benchmark_detector.py",
         "examples/demo_agent.py",
         "examples/demo_agent_loop.py",
+        "examples/operations_drill.py",
         "examples/verify_standalone.py",
         "tests/conftest.py",
         "scripts/soak_sessions.py",
