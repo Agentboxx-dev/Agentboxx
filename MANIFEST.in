@@ -3,6 +3,8 @@ include tests/conftest.py
 recursive-include tests/compatibility case.ndjson case.manifest.json case.receipt.json public.hex
 include scripts/soak_sessions.py
 include scripts/worker_resources.py
+include scripts/benchmark_capture.py
+include scripts/capture_budget.py
 include docs/schema.json
 include docs/manifest.schema.json
 include docs/cli.md

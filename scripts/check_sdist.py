@@ -28,6 +28,8 @@ def main():
         "tests/conftest.py",
         "scripts/soak_sessions.py",
         "scripts/worker_resources.py",
+        "scripts/benchmark_capture.py",
+        "scripts/capture_budget.py",
     }
     required.update(p.relative_to(ROOT).as_posix() for p in (ROOT / "tests").glob("test_*.py"))
     required.update(
