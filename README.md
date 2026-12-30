@@ -262,7 +262,7 @@ rec.record_tool_call(
 )
 ~~~
 
-A tool call is a step: it shares `step_index` with commands, counts toward a contract's `max_steps`, and feeds the loop detectors. Secrets in `arguments` and `result` are removed before anything is signed (including values under keys such as `password` or `api_key`). Anything larger than 64 KB is cut to its head and tail, with its size and a SHA-256 of the whole redacted value kept. Tool calls appear in `agentbox report` (text, JSON and HTML), in `agentbox replay`, and `agentbox verify` prints how many a verified log holds. Details: [docs/log-format.md](docs/log-format.md#tool-calls).
+A tool call shares `step_index` with commands, counts toward a contract's `max_steps` and feeds the loop detectors. Standard recording applies pattern-based redaction to `arguments` and `result` before signing. Values larger than 64 KB are cut to their head and tail, with the size and a SHA-256 of the redacted value retained. See [tool calls](docs/log-format.md#tool-calls) and [privacy controls](docs/privacy.md) for the limits.
 
 ### OpenAI Agents SDK integration
 
@@ -482,12 +482,18 @@ Anything else falls back to hashing the last lines of stderr. To add a language,
 
 ## Secret redaction
 
+Use `Recorder("opaque-id", privacy="minimal")` to keep free text and tool
+payloads out of new signed logs. Use `agentbox report LOG --minimal` or
+`agentbox export LOG --minimal` to share a reduced view of existing evidence.
+Review the [field inventory and retention choices](docs/privacy.md) before
+sharing a log or bundle.
+
 Commands, output and the model's reasoning are redacted **before** they are signed, because a signed record cannot be edited afterward. Recognized: private key blocks, AWS, GitHub, Slack and Google keys, `sk-` style API keys, JWTs, `Authorization` headers, passwords in URLs, and `NAME=value` where the name contains `password`, `secret`, `token` or `api_key`. Each step records only a count per pattern, never the value.
 
 Limits to know about:
 - Patterns are heuristics. They miss some secrets (for example a secret with no recognizable name or format) and sometimes hide harmless values such as a long `*_token=` setting.
 - The command itself still runs with the real value. Only the **record** is redacted.
-- With the agent loop, the model also receives the redacted output, so it cannot read a secret that a command printed.
+- The agent loop can send output to the model. Unrecognized secrets can still appear there, even with minimal recording.
 - Files in the workspace are not logged, but anything a command prints from them is covered by these patterns only.
 - Add your own patterns with `agentbox.redact.add_pattern(name, regex)`.
 
