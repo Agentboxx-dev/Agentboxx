@@ -61,12 +61,12 @@ class SourceTests(unittest.TestCase):
 
 class WorkflowTests(unittest.TestCase):
     def test_jobs_use_pinned_actions_and_scoped_credentials(self):
-        for path in WORKFLOWS.glob("*.yml"):
+        for path in [*WORKFLOWS.glob("*.yml"), *WORKFLOWS.glob("*.yaml")]:
             doc = workflow(path.name)
             self.assertEqual(doc["permissions"], {"contents": "read"})
             for name, job in doc["jobs"].items():
                 permissions = job.get("permissions", {})
-                if name != "publish":
+                if name != "publish" or path.name not in ("publish.yml", "publish-fast.yml"):
                     self.assertNotIn("write", permissions.values())
                 for step in job["steps"]:
                     if "uses" in step:

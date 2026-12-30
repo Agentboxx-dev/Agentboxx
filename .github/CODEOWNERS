@@ -2,6 +2,8 @@
 /.github/                     @Prathmesh010190
 /scripts/check_sdist.py        @Prathmesh010190
 /pyproject.toml                @Prathmesh010190
+/poetry.lock                   @Prathmesh010190
+/docs/releases/                @Prathmesh010190
 /MANIFEST.in                   @Prathmesh010190
 /SECURITY.md                   @Prathmesh010190
 /src/agentbox/                 @Prathmesh010190
