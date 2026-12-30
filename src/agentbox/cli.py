@@ -12,6 +12,7 @@ from datetime import datetime
 from pathlib import Path
 
 from . import __version__
+from .privacy import minimal_view
 from .signer import (
     DEFAULT_ED25519_PUB_PATH,
     generate_ed25519_keypair,
@@ -319,7 +320,7 @@ def cmd_report(args) -> int:
     fmt = getattr(args, "format", "text") or "text"
     out_path = getattr(args, "output", None)
     try:
-        data = build_report_data(events)
+        data = build_report_data(events, minimal=getattr(args, "minimal", False))
         if fmt == "json":
             rendered = render_json(data)
         elif fmt == "html":
@@ -332,7 +333,9 @@ def cmd_report(args) -> int:
 
     if out_path and out_path != "-":
         try:
-            Path(out_path).write_text(rendered, encoding="utf-8")
+            mode = "x" if getattr(args, "minimal", False) else "w"
+            with Path(out_path).open(mode, encoding="utf-8") as stream:
+                stream.write(rendered)
         except OSError as e:
             raise CliError(f"cannot write to {out_path}: {getattr(e, 'strerror', None) or e}")
     else:
@@ -585,6 +588,7 @@ def cmd_export(args) -> int:
         raise CliError(f"unsupported export format: {fmt}")
 
     steps = []
+    minimal = getattr(args, "minimal", False)
     signals_by_step: dict[int, list[str]] = {}
 
     with _open_log(args.logfile) as f:
@@ -594,6 +598,8 @@ def cmd_export(args) -> int:
             try:
                 rec = json.loads(line)
                 ev = rec.get("event", {})
+                if minimal:
+                    ev = minimal_view(ev)
                 etype = ev.get("event_type")
                 data = ev.get("data", {})
                 if etype == "step":
@@ -608,8 +614,10 @@ def cmd_export(args) -> int:
                 continue
 
     out_path = getattr(args, "output", None)
-    out_f = open(out_path, "w", newline="", encoding="utf-8") if out_path and out_path != "-" else sys.stdout
+    out_f = sys.stdout
     try:
+        if out_path and out_path != "-":
+            out_f = open(out_path, "x" if minimal else "w", newline="", encoding="utf-8")
         writer = csv.writer(out_f)
         writer.writerow(["step_index", "command", "exit_code", "duration_ms", "signals"])
         for s in steps:
@@ -619,6 +627,8 @@ def cmd_export(args) -> int:
             dur = s.get("duration_ms", 0)
             sigs = ";".join(signals_by_step.get(s_idx, []))
             writer.writerow([s_idx, cmd, code, dur, sigs])
+    except OSError as e:
+        raise CliError(f"cannot write to {out_path}: {getattr(e, 'strerror', None) or e}") from None
     finally:
         if out_f is not sys.stdout:
             out_f.close()
@@ -685,6 +695,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     r = sub.add_parser("report", help="print a readable summary")
     r.add_argument("logfile")
+    r.add_argument("--minimal", action="store_true",
+                   help="omit identifiers and free text in this report (requires a new output file or stdout)")
     r.add_argument(
         "--format", "-f",
         choices=["text", "json", "html"],
@@ -734,6 +746,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     ex = sub.add_parser("export", help="export steps to CSV")
     ex.add_argument("logfile")
+    ex.add_argument("--minimal", action="store_true",
+                    help="omit commands and custom labels (requires a new output file or stdout)")
     ex.add_argument(
         "--format", "-f",
         choices=["csv"],

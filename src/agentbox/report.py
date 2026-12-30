@@ -4,6 +4,7 @@ import json
 from datetime import datetime, timezone
 from typing import Any, Dict, List
 
+from .privacy import minimal_view
 from .replay import sanitize
 from .toolcall import as_text
 
@@ -26,8 +27,8 @@ def _timestamp(value: Any) -> datetime | None:
         return None
 
 
-def build_report_data(events: List[Dict[str, Any]]) -> Dict[str, Any]:
-    """Aggregate raw log events into a clean structured dictionary."""
+def build_report_data(events: List[Dict[str, Any]], *, minimal: bool = False) -> Dict[str, Any]:
+    """Aggregate events, optionally withholding content and identifiers in the report only."""
     session_info: Dict[str, Any] = {
         "session_id": "unknown",
         "isolation": {},
@@ -50,6 +51,8 @@ def build_report_data(events: List[Dict[str, Any]]) -> Dict[str, Any]:
     contract_info: Any = None
 
     for ev in events:
+        if minimal:
+            ev = minimal_view(ev)
         etype = ev.get("event_type")
         ts = ev.get("ts")
         data = ev.get("data") or {}
