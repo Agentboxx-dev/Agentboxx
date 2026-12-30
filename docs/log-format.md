@@ -138,6 +138,14 @@ A numeric count alone does not establish that the log is intact.
 
 ### Tool calls
 
+The descriptions below cover standard recording. With
+[`privacy="minimal"`](privacy.md), `session.start.data.privacy` is
+`minimal`. Required content fields can contain `[omitted]`, empty text
+or null where the schema allows it. Each stream digest covers the empty
+stored text. Sizes and truncation flags still describe the observation.
+Do not use omitted fingerprints to infer repeated commands. Signed
+detection outcomes come from the observations before minimization.
+
 Agents built on the Model Context Protocol, the OpenAI Agents SDK or LangChain act through tool calls rather than shell commands. `Recorder.record_tool_call(...)` records one as a `tool.call` event, signed and chained like every other record.
 
 ~~~python

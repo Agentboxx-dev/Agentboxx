@@ -109,13 +109,17 @@ one session. A missing directory returns 3.
 ## `agentbox report`
 
 ~~~text
-agentbox report LOGFILE [-f|--format text|json|html] [-o|--output FILE]
+agentbox report LOGFILE [-f|--format text|json|html] [--minimal] [-o|--output FILE]
 ~~~
 
 Summarizes a plain or gzip log. Text is the default. Set `NO_COLOR=1` for
 uncolored terminal output. Use `--output` to write a file or `-` for stdout.
 JSON distinguishes `open`, `ended` and `interrupted` sessions. A successful
 report means the records could be rendered. Verify integrity separately.
+
+Use `--minimal` for an unsigned view without session identifiers, commands,
+output text, tool content or custom labels. Use stdout or a new output file.
+The original log, sidecars, replay and bundles retain the recorded content.
 
 ~~~bash
 agentbox report runs/demo.ndjson --format json --output demo.json
@@ -164,13 +168,17 @@ agentbox verify demo.agentbox.zip --pubkey "$HOME/.agentbox/ed25519.pub"
 ## `agentbox export`
 
 ~~~text
-agentbox export LOGFILE [-f|--format csv] [-o|--output FILE]
+agentbox export LOGFILE [-f|--format csv] [--minimal] [-o|--output FILE]
 ~~~
 
 Writes CSV to stdout or the selected file. Plain and gzip logs are accepted.
 Each `step` row contains its index, command, exit code, duration in milliseconds
 and matching signals. Tool calls and policy blocks have no CSV row, so
 row counts can differ from `list`. Treat exported commands as untrusted text.
+
+Use `--minimal` to replace commands and unknown signal labels with
+`[omitted]` while keeping the CSV columns. Choose stdout or a new file.
+See [privacy controls](privacy.md) for the remaining metadata.
 
 ~~~bash
 agentbox export runs/demo.ndjson --output steps.csv
