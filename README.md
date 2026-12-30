@@ -87,6 +87,7 @@ Install the `agentboxx` package to get the `agentbox` CLI and Python module.
 Workspace hashing and secret redaction work without Rust. To try the optional
 `fast` extra, check the [wheel targets and installation instructions](rust/agentbox-fast/README.md).
 If your index lacks a compatible wheel, use the base install or build from source.
+See [capture benchmarks](docs/performance.md) to measure both paths on your hardware.
 
 ### Try a temporary session
 
