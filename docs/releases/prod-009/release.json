@@ -1,0 +1,18 @@
+{
+  "agentboxx": {
+    "version": "0.5.1",
+    "ref": "refs/tags/v0.5.1",
+    "commit": "8e677df08367dbf93ff92d1c3f02e679a933b480",
+    "run": 52323242732,
+    "attempt": 1,
+    "inventory": "Retrospective Windows CPython 3.14 install of the approved wheel, not the original build environment. Local archive URL replaced by the public PyPI URL."
+  },
+  "agentboxx-fast": {
+    "version": "0.1.1",
+    "ref": "refs/heads/main",
+    "commit": "15529d1293ec28a04fac244339499f32a737cf51",
+    "run": 52338138104,
+    "attempt": 1,
+    "inventory": "Embedded CycloneDX from each verified wheel, reserialized as JSON."
+  }
+}

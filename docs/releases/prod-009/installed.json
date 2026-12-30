@@ -1,0 +1,22 @@
+[
+  {
+    "name": "agentboxx",
+    "version": "0.5.1"
+  },
+  {
+    "name": "cffi",
+    "version": "2.1.1"
+  },
+  {
+    "name": "cryptography",
+    "version": "51.0.1"
+  },
+  {
+    "name": "pip",
+    "version": "25.2"
+  },
+  {
+    "name": "pycparser",
+    "version": "3.12"
+  }
+]
