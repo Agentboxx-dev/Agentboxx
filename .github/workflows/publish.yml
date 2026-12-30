@@ -54,12 +54,13 @@ jobs:
           "$runtime/python" -m pip check
           "$runtime/agentbox" --version | grep -Fx "agentbox $version"
           cyclonedx-py environment "$runtime/python" --output-file runtime.cdx.json
+          python .github/scripts/inventory.py --runtime "$runtime/python"
       - name: Record distribution checksums and source
         id: digest
         run: |
-          sha256sum dist/* > SHA256SUMS
-          echo "checksums=$(sha256sum SHA256SUMS | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
           printf '%s\n' "$GITHUB_SHA" "$GITHUB_REF" "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" > source.txt
+          sha256sum dist/* source.txt runtime.cdx.json installed.json > SHA256SUMS
+          echo "checksums=$(sha256sum SHA256SUMS | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: base-release
@@ -68,6 +69,7 @@ jobs:
             SHA256SUMS
             source.txt
             runtime.cdx.json
+            installed.json
           if-no-files-found: error
           retention-days: 90
 
