@@ -9,7 +9,7 @@ agentbox-verifier-core = { path = "../../verifiers/rust/crates/agentbox-verifier
 fast = { package = "agentboxx-fast", path = "../agentbox-fast" }
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
-ed25519-dalek = "2"
+ed25519-dalek = "3"
 hex = "0.4"
 hmac = "0.12"
 libc = "0.2"
