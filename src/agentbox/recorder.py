@@ -18,6 +18,7 @@ from .keys import KeyRef, SigningKeyProvider, _load_signing_keys
 from .loop_detector import LoopConfig, LoopDetector
 from .approval import ApprovalHandler, ApprovalRequest, _RecorderCallback
 from .policy import PolicyAction, SecurityPolicy
+from .privacy import minimal_data
 from .redact import Redactor, merge_counts
 from .semantic_detector import SemanticDriftConfig, SemanticDriftDetector
 from .signer import (
@@ -133,6 +134,7 @@ class Recorder:
         isolation_profile: str | None = None,
         key_provider: SigningKeyProvider | None = None,
         key_ref: KeyRef | None = None,
+        privacy: str = "standard",
     ) -> None:
         """Initialize a new recording session.
 
@@ -163,7 +165,12 @@ class Recorder:
             key_provider: Resolve both signing keys once and require a receipt.
                 Cannot be mixed with local key path arguments.
             key_ref: Trusted scope and version required with key_provider.
+            privacy: "minimal" signs only selected operational fields. The default
+                "standard" retains redacted content. Use opaque session IDs in both.
         """
+        if privacy not in ("standard", "minimal"):
+            raise ValueError("privacy must be 'standard' or 'minimal'")
+        self._privacy = privacy
         self.log_path = Path(log_dir) / f"{session_id}.ndjson"
         self._profile = None
         self._isolation_refused = False
@@ -271,7 +278,7 @@ class Recorder:
                 self.contract.record_test_hashes(self.workspace)
             start["contract"] = self.contract.to_dict()
 
-        self.writer.append("session.start", start)
+        self._append("session.start", start)
         self._signal_handlers = []
         self._atexit_cleanup = _ExitCleanup(self)
         atexit.register(self._atexit_cleanup)
@@ -286,6 +293,15 @@ class Recorder:
         """The first close request, including automatic contract stops."""
         return self._close_reason
 
+    def _append(self, kind: str, data: dict) -> None:
+        # Project a copy only at the signing boundary. Approval, detection and
+        # execution still need the real command and observation.
+        if self._privacy == "minimal":
+            data = minimal_data(kind, data, session_id=self.session_id)
+        elif kind in ("approval.requested", "approval.decision"):
+            data, _ = self._redactor.redact_value(data)
+        self.writer.append(kind, data)
+
     def _require_open(self):
         if self.closed:
             raise RecorderClosedError("Recorder is closed")
@@ -299,7 +315,7 @@ class Recorder:
 
     @_recording
     def _record_metadata(self, event: str, data: dict) -> None:
-        self.writer.append(event, data)
+        self._append(event, data)
 
     @_recording
     def set_goal(self, goal: str | None) -> None:
@@ -397,7 +413,7 @@ class Recorder:
         if usage:
             step["usage"] = {str(k): int(v) for k, v in usage.items()}
 
-        self.writer.append("step", step)
+        self._append("step", step)
 
         self.cumulative_duration_ms += duration_ms
         signals = list(self.detector.observe(step))
@@ -405,7 +421,7 @@ class Recorder:
             signals.extend(self.semantic_detector.observe(thought, self.step_index))
 
         for signal in signals:
-            self.writer.append(
+            self._append(
                 "analysis.signal",
                 {"step_index": self.step_index, **signal},
             )
@@ -521,7 +537,7 @@ class Recorder:
         if usage:
             call["usage"] = {str(k): int(v) for k, v in usage.items()}
 
-        self.writer.append("tool.call", call)
+        self._append("tool.call", call)
 
         self.cumulative_duration_ms += duration_ms
         signals = list(self.detector.observe(observed))
@@ -529,7 +545,7 @@ class Recorder:
             signals.extend(self.semantic_detector.observe(thought, self.step_index))
 
         for signal in signals:
-            self.writer.append(
+            self._append(
                 "analysis.signal",
                 {"step_index": self.step_index, **signal},
             )
@@ -666,7 +682,7 @@ class Recorder:
                 self.close(reason=f"isolation_refused:{error.reason}")
                 evidence = {**self._profile.describe(), "runtime": error.runtime,
                             "runtime_status": error.status, "reason": error.reason}
-                self.writer.append("sandbox.refused", evidence)
+                self._append("sandbox.refused", evidence)
                 result = self._refusal(command, "IsolationRefused", error.reason, str(error))
                 result["isolation"] = evidence
                 return result
@@ -718,7 +734,7 @@ class Recorder:
                 str(k): int(v) for k, v in usage.items()
             }
 
-        self.writer.append("step", step)
+        self._append("step", step)
 
         if sbx:
             metrics = {
@@ -732,7 +748,7 @@ class Recorder:
                 )
             }
 
-            self.writer.append(
+            self._append(
                 "sandbox.resource",
                 {"step_index": self.step_index, **metrics},
             )
@@ -740,7 +756,7 @@ class Recorder:
             kind = _crash_kind(sbx)
 
             if kind:
-                self.writer.append(
+                self._append(
                     "sandbox.crash",
                     {
                         "step_index": self.step_index,
@@ -754,7 +770,7 @@ class Recorder:
 
         if egress_events:
             for event in egress_events:
-                self.writer.append(
+                self._append(
                     "network.egress",
                     {"step_index": self.step_index, **event},
                 )
@@ -765,7 +781,7 @@ class Recorder:
             signals.extend(self.semantic_detector.observe(thought, self.step_index))
 
         for signal in signals:
-            self.writer.append(
+            self._append(
                 "analysis.signal",
                 {"step_index": self.step_index, **signal},
             )
@@ -841,10 +857,10 @@ class Recorder:
                     tool=tool,
                     timeout_s=getattr(handler, "timeout_s", None),
                 )
-                self.writer.append("approval.requested", req.to_dict())
+                self._append("approval.requested", req.to_dict())
 
                 dec = handler.request_approval(req)
-                self.writer.append("approval.decision", dec.to_dict())
+                self._append("approval.decision", dec.to_dict())
                 approval = "approved" if dec.approved else "denied"
             else:
                 approval = self.policy.request_approval(command, decision)
@@ -860,11 +876,11 @@ class Recorder:
             violation = self._enforce_contract_budgets(before_dispatch=True)
             if violation:
                 return self._budget_refusal(command, violation)
-            self.writer.append("policy.approved", event)
+            self._append("policy.approved", event)
             return None
 
         self.step_index += 1
-        self.writer.append("policy.blocked", event)
+        self._append("policy.blocked", event)
 
         message = (
             f"agentbox policy blocked this command ({decision.rule}): {decision.reason}."
@@ -903,7 +919,7 @@ class Recorder:
             )
 
         for signal in signals:
-            self.writer.append(
+            self._append(
                 "analysis.signal",
                 {"step_index": self.step_index, **signal},
             )
@@ -1025,7 +1041,7 @@ class Recorder:
                             budget_exceeded=self._budget_exceeded,
                         )
                     stage = "contract.verdict"
-                    self.writer.append("contract.verdict", self.contract_verdict.to_dict())
+                    self._append("contract.verdict", self.contract_verdict.to_dict())
                 stage = "session.end"
                 self._write_end()
                 stage = "manifest"
@@ -1080,7 +1096,7 @@ class Recorder:
             end_data["receipt_created"] = False
             end_data["receipt_skipped_reason"] = "no_ed25519_key"
 
-        self.writer.append("session.end", end_data)
+        self._append("session.end", end_data)
 
     def _finish_receipt(self) -> None:
         if self.ed25519_key:
