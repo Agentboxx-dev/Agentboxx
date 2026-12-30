@@ -1,0 +1,14 @@
+{
+  "payload": {
+    "version": 1,
+    "session_id": "case",
+    "log": "case.ndjson",
+    "record_count": 3,
+    "final_hash": "9886530841c214d67e0200ce2468967296c05851d77aa092fdf88fce4a77f5db",
+    "key_id": "sha256:77aae405473e576b",
+    "public_key": "d973574abedbfafbd56e27fc851d85b5d7f2d06e74714f3c52a80b4086ef44af",
+    "started_at": 1798611448.1165001,
+    "closed_at": 1798611448.1471405
+  },
+  "signature": "972d71d4e0043eca8caedc4185fb56f752ff4448caec127448532fd4d51c2f73e3ea1bfe2a4b0f318f0179c03f99c7ad55091a7e0494ead237c45c2ea2c5480e"
+}

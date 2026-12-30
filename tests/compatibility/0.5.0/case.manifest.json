@@ -1,0 +1,8 @@
+{
+  "payload": {
+    "log": "case.ndjson",
+    "records": 3,
+    "final_hash": "9886530841c214d67e0200ce2468967296c05851d77aa092fdf88fce4a77f5db"
+  },
+  "sig": "57075b5323ec22d6829ccf5716716a8604978feb340acfb80ee8400936de025c"
+}
