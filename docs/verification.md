@@ -46,4 +46,7 @@ Numbers are hashed using their original text from the log, so Python's float for
 
 ## Cross-check in CI
 
+The [compatibility checks](compatibility.md#reproduce-the-checks) also run
+frozen 0.5.x logs through Python, Go, Rust and the compiled WASM module.
+
 The `cross-verify` and `cross-verify-rust` jobs build the Go and Rust verifiers (`verifiers/go/main.go` and `verifiers/rust/`) and cross-check them with `scripts/crosscheck_go.py` and `scripts/crosscheck_rust.py` against Python on valid, tampered, forged, low-order-key, and truncated logs. See [`verifiers/rust/README.md`](../verifiers/rust/README.md) for Rust CLI and `wasm32` build instructions.

@@ -57,8 +57,8 @@ Already using LangSmith, Langfuse or a cloud sandbox such as E2B? See [how agent
 
 ## Upgrading from v0.5.0
 
-Once v0.5.1 is available on [PyPI](https://pypi.org/project/agentboxx/),
-run these commands in the environment that runs your agent.
+Review the [compatibility and deprecation policy](docs/compatibility.md)
+before upgrading. Run these commands in the environment that runs your agent.
 
 ~~~bash
 python -m pip install --upgrade "agentboxx==0.5.1"
