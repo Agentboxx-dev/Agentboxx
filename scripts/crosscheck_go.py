@@ -35,8 +35,42 @@ def expect(name, got, want):
         failures.append(name)
 
 
+def check_published_logs(tmp):
+    # This harness is shared by the Go and Rust binaries. Keep these static
+    # vectors independent of the live ChainWriter examples below.
+    keyfile = tmp / "fixture-key"
+    keyfile.write_text(bytes(range(32)).hex())
+    for version in ("0.5.0", "0.5.1"):
+        folder = ROOT / "tests/compatibility" / version
+        source = folder / "case.ndjson"
+        receipt = folder / "case.receipt.json"
+        public = folder / "public.hex"
+        flags = ["--receipt", str(receipt), "--pubkey", str(public)]
+        expect(f"{version} standalone HMAC", run([
+            sys.executable, str(PY_VERIFIER), str(source), "--key-file", str(keyfile)
+        ]), 0)
+        expect(f"{version} public receipt", run([GO, str(source), *flags]), 0)
+        expect(f"{version} manifest and receipt", run([
+            GO, str(source), *flags, "--key-file", str(keyfile)
+        ]), 0)
+        copy = tmp / "case.ndjson"
+        copy.write_bytes(source.read_bytes().replace(b"hello", b"changed"))
+        expect(f"{version} changed content", run([GO, str(copy), *flags]), 1)
+        copy.write_bytes(source.read_bytes())
+        manifest = json.loads((folder / "case.manifest.json").read_bytes())
+        manifest["payload"]["records"] += 1
+        (tmp / "case.manifest.json").write_text(json.dumps(manifest))
+        expect(f"{version} changed manifest", run([GO, str(copy), "--key-file", str(keyfile)]), 1)
+
+
 def main():
-    tmp = Path(tempfile.mkdtemp())
+    with tempfile.TemporaryDirectory() as directory:
+        tmp = Path(directory)
+        check_published_logs(tmp)
+        return check_generated(tmp)
+
+
+def check_generated(tmp):
     key = os.urandom(32)
     keyfile = tmp / "key"
     keyfile.write_text(key.hex())
