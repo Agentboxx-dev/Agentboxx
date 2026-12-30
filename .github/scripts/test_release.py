@@ -1,6 +1,11 @@
 """Offline release guard and workflow regressions. Run via unittest discovery."""
 
+import hashlib
+import importlib.util
 from pathlib import Path
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
 import unittest
 
 import yaml
@@ -92,5 +97,92 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("refs/tags/v", jobs["publish"]["if"])
         self.assertEqual(jobs["verify"]["steps"], jobs["publish"]["steps"][:-1])
         fast = workflow("publish-fast.yml")["jobs"]
-        self.assertEqual(fast["publish"]["needs"], "test")
+        self.assertEqual(fast["publish"]["needs"], ["test", "verify"])
+        self.assertEqual(fast["verify"]["needs"], "test")
+        self.assertEqual(fast["verify"]["steps"], fast["publish"]["steps"][:-1])
         self.assertIn("refs/heads/main", fast["publish"]["if"])
+
+
+class NativeWheelTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        script = WORKFLOWS.parents[1] / "rust/agentbox-fast/check_install.py"
+        spec = importlib.util.spec_from_file_location("check_install", script)
+        cls.check = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cls.check)
+        cls.jobs = workflow("publish-fast.yml")["jobs"]
+
+    def test_native_runners_and_public_matrix(self):
+        build = self.jobs["build"]["strategy"]["matrix"]["include"]
+        runners = {item["platform"]: item["os"] for item in build}
+        self.assertEqual(set(runners), set(self.check.TARGETS))
+        self.assertEqual(runners["linux-arm64"], "ubuntu-24.04-arm")
+        self.assertEqual(runners["macos-arm64"], "macos-15")
+        staged, public = self.jobs["test"], self.jobs["verify-public"]
+        self.assertEqual(public["needs"], "publish")
+        self.assertEqual(staged["env"]["SOURCE"], "staged")
+        self.assertEqual(public["env"]["SOURCE"], "public")
+        for key in ("runs-on", "strategy", "steps"):
+            self.assertEqual(staged[key], public[key])
+        matrix = staged["strategy"]["matrix"]
+        self.assertCountEqual(matrix["platform"], runners)
+        self.assertEqual(matrix["python"], ["3.10", "3.11", "3.12", "3.13", "3.14"])
+        self.assertEqual({row["platform"]: row["os"] for row in matrix["include"]}, runners)
+
+    def test_require_native_interpreter_and_exact_tags(self):
+        for target, (system, arch, tag) in self.check.TARGETS.items():
+            name = f"agentboxx_fast-0.1.1-cp310-abi3-{tag}.whl"
+            self.assertEqual(self.check.check_target(name, target, system, arch), "0.1.1")
+            for bad in (name.replace("cp310", "cp311"), name.replace(tag, "any")):
+                with self.assertRaises(ValueError):
+                    self.check.check_target(bad, target, system, arch)
+            with self.assertRaises(ValueError):
+                self.check.check_target(name, target, system, "other")
+
+    def test_pip_report_must_match_origin_filename_and_hash(self):
+        name = "candidate.whl"
+        info = {"archive_info": {"hashes": {"sha256": "a" * 64}}}
+        packages = [{"metadata": {"name": "agentboxx-fast"}, "download_info": info}]
+        for staged, url in [(False, "https://files.pythonhosted.org/"), (True, "file:///dist/")]:
+            info["url"] = url + name
+            self.check.check_report(packages, name, "a" * 64, staged)
+            for args in [(name, "b" * 64, staged), ("other.whl", "a" * 64, staged),
+                         (name, "a" * 64, not staged)]:
+                with self.assertRaises(ValueError):
+                    self.check.check_report(packages, *args)
+
+    def test_transfer_rejects_wrong_sets_and_changed_bytes(self):
+        # Execute the exact isolated Python block used by both transfer jobs.
+        command = self.jobs["verify"]["steps"][-1]["run"].splitlines()
+        self.assertEqual(command[0], "python3 -I - <<'PY'")
+        self.assertEqual(command[-1], "PY")
+        script = "\n".join(command[1:-1])
+        for fault in ("none", "missing", "wrong-tag", "mixed", "hash", "extra"):
+            with self.subTest(fault=fault), TemporaryDirectory() as tmp:
+                incoming = Path(tmp) / "incoming"
+                incoming.mkdir()
+                for target, (_, _, tag) in self.check.TARGETS.items():
+                    version = "0.1.1"
+                    if target == "macos-arm64":
+                        if fault == "missing":
+                            continue
+                        if fault == "wrong-tag":
+                            tag = "macosx_11_0_x86_64"
+                        if fault == "mixed":
+                            version = "0.1.2"
+                    path = incoming / f"agentboxx_fast-{version}-cp310-abi3-{tag}.whl"
+                    path.write_bytes(tag.encode())
+                    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+                    path.with_suffix(".whl.sha256").write_text(digest)
+                    if fault == "hash" and target == "linux-arm64":
+                        path.write_bytes(b"changed")
+                if fault == "extra":
+                    (incoming / "unexpected").touch()
+                result = subprocess.run([sys.executable, "-I", "-"], cwd=tmp,
+                                        input=script, text=True, capture_output=True)
+                if fault == "none":
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertCountEqual((Path(tmp) / "dist").iterdir(),
+                                          [Path(tmp) / "dist" / p.name for p in incoming.glob("*.whl")])
+                else:
+                    self.assertNotEqual(result.returncode, 0)
