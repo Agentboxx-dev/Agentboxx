@@ -1,8 +1,12 @@
 """Parity tests verifying _agentbox_fast matches pure-Python workspace_hash and redact."""
 from importlib.util import find_spec
 import inspect
+import json
 import os
+from pathlib import Path
 import re
+import subprocess
+import sys
 import time
 
 import pytest
@@ -27,6 +31,20 @@ def test_fast_exports_native_operations(native):
     # A Python shim can pass the output comparisons without loading the wheel's binary.
     assert inspect.isbuiltin(native.workspace_hash)
     assert inspect.isbuiltin(native.redact_builtins)
+
+
+@pytest.mark.skipif(sys.platform not in ("linux", "win32"), reason="PROD-005 worker metrics")
+def test_capture_uses_both_backends_in_separate_workers(native, tmp_path):
+    script = Path(__file__).resolve().parents[1] / "scripts/benchmark_capture.py"
+    output = tmp_path / "both.json"
+    subprocess.run([sys.executable, str(script), "--engine", "both", "--runner-class", "ci",
+                    "--output", str(output), "--count", "3", "--repeats", "1"],
+                   check=True, timeout=90)
+    data = json.loads(output.read_bytes())
+    assert data["agentboxx_fast"]
+    assert [(r["workload"], r["engine"]) for r in data["runs"]] == [
+        ("tool", "python"), ("tool", "native"), ("step", "python"), ("step", "native")
+    ]
 
 
 def test_workspace_hash_rust_python_parity(tmp_path, monkeypatch, native):
