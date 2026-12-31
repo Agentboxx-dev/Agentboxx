@@ -141,6 +141,37 @@ The historical 0.5.1 review scope does not cover this integration.
    evidence and explicit security and service owner sign-off. No reviewer
    approval, production isolation or compliance claim is implied by CI.
 
+## Reproduce the policy checks offline
+
+Use an isolated development environment with the checkout installed
+according to [CONTRIBUTING.md](../CONTRIBUTING.md). From the repository root run
+
+```sh
+python -m pytest -q tests/test_host_access.py tests/test_key_rotation.py tests/test_privacy.py
+```
+
+The [example](../examples/host_access.py) models the decision after
+authentication. Its [tests](../tests/test_host_access.py) use synthetic
+session handles and grants, a disposable catalog, two sets of throwaway
+keys, actual signed minimal logs and an in-memory event sink. The module
+is outside the SDK. It has no server, durable storage or identity library.
+The same principal is a reader in one tenant and an operator in another.
+Both tenants use the same object ID.
+
+| Case | Required observation |
+| --- | --- |
+| Reader verifies its own evidence | A correlated allow record and verified outcome. No payload leaves the verifier. |
+| Operator checks its own registration | A registration result only. |
+| Foreign tenant, wrong role, unknown session or action | Deny before catalog lookup. No target details in the audit event. |
+| Wrong scope, version, public key, receipt or session ID | No successful verdict and no fallback to default trust. |
+| Grant or session removed during verification | Withhold the result and deny the next request. |
+| Audit failure before verification or at response time | Withhold the result. No evidence read if the initial write fails. |
+
+The example trusts the host's input types and protected maps. Production
+needs schema validation, authenticated sessions, consistent policy reads,
+atomic access checks at the storage boundary, protected event delivery
+and testing for concurrent changes. Do not use the example as middleware.
+
 Further guidance from OWASP covers [authorization on every request](https://cheatsheetseries.owasp.org/cheatsheets/Authorization_Cheat_Sheet.html),
 [tenant isolation](https://cheatsheetseries.owasp.org/cheatsheets/Multi_Tenant_Security_Cheat_Sheet.html)
 and [safe logging](https://cheatsheetseries.owasp.org/cheatsheets/Logging_Cheat_Sheet.html).
