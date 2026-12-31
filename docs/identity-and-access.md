@@ -1,30 +1,71 @@
-# Identity and access for shared hosts
+# Proposed hosted evidence verification service
 
-## Decision for PROD-014
+## Decision requested for PROD-014
 
-Keep Agentboxx as a local SDK and CLI for this release. A trusted host
-application authenticates people and services and controls access to each
-tenant's workers and evidence. Agentboxx records and verifies sessions.
-Possession of a valid receipt gives no permission to read a run.
+**Proposed for review. No service is approved or running.** Decide whether
+Agentboxx should operate a read-only service for teams that need to check
+execution evidence across workers without distributing credentials. Start
+with two operations on a single opaque evidence ID. Operators check
+registration and evidence readers request a verification verdict. Neither
+operation returns raw logs, receipts, paths, user claims or key material.
+Possession of a receipt gives no permission to read a run.
 
-This decision covers the reviewed checkout. It adds no hosted endpoint,
-account database, identity provider, SSO integration, role engine in the
-SDK or cloud dependencies. A future hosted service needs a separate
-proposal, named service and incident owners, isolation and retention
-design, deployment package and independent security review before launch.
-Do not expose the CLI, a Recorder object or a filesystem as a shared API.
+Today, Agentboxx is a local SDK and CLI. The embedding application still
+owns authentication and authorization. The proposed service would be a
+separate deployment and package with its own dependencies, operator,
+security review and release decision. Merging this proposal does not
+authorize hosting or change the current SDK support boundary.
+
+**Non-goals** include a password store, an SDK role engine, a public
+upload or export API, workload execution, access to private signing keys,
+recovery, tenant administration and billing. Never expose the CLI, a
+Recorder object or a filesystem as a shared API.
+
+## Architecture and trust boundaries
+
+| Component | Input and authority | Output |
+| --- | --- | --- |
+| Enterprise identity provider | Authenticate users. Issue service-specific access tokens. | Authenticated identity and active session status. |
+| API and policy service | Accept a token over TLS. Resolve current principal, tenant membership and action from trusted configuration. | Denial or an authorized operation on one tenant and object. |
+| Tenant catalog | Receive registration metadata from the trusted deployment through a separately controlled provisioning process. | Expected session, immutable artifact version, public key reference and evidence location. |
+| Tenant verifier | Read only that tenant's log, receipt and independent public trust registry. Invoke `verify_session` using the expected identity. | Verification verdict only. It cannot sign, restore, publish or change grants. |
+| Access audit service | Accept append-only events from the policy service. Partition reads by tenant. | Durable acknowledgement, protected investigation trail and alerts. |
+
+Keep the evidence writer in the customer's trusted environment. Before a
+pilot, agree on the trust channel for registrations, storage region,
+retention, incident reporting and deletion obligations. Grant each verifier
+a separate service identity with read access to immutable objects in one
+tenant only. Enforce tenant scope in the data store as well as the API.
+Keep tenant data out of shared caches and telemetry. Block direct client
+access to the catalog, verifier, signing infrastructure and audit sink.
+
+For interactive clients use the enterprise provider's authorization code
+flow with [PKCE](https://www.rfc-editor.org/rfc/rfc9700.html#section-2.1.1).
+The API accepts access tokens for its own audience. Use a maintained
+identity integration and a configured issuer, with authenticated
+[token introspection](https://www.rfc-editor.org/rfc/rfc7662.html#section-2.2)
+to check active status. Require the expected issuer, audience, expiry,
+subject and scope. Never use an ID token as an API credential. Map issuer
+and subject together to an internal principal. Use current server-side
+membership and grants for the chosen tenant. Deny on stale or missing
+policy, revoked sessions and identity service outages.
 
 ## Responsibilities
 
 | Owner | Minimum access and duties |
 | --- | --- |
 | Host identity team | Authenticate each request, validate the session, map it to a stable principal and active tenant, refresh membership and revoke access. |
-| Host operator | Admit or drain its tenant's workers and check registration. No evidence read, key export or role administration by default. |
+| Tenant operator | Check registration only. No evidence read, key export or role administration. |
 | Tenant recorder service | Use its own active signing scope, fresh workspace and evidence directory. No other tenant's mounts or credentials. |
-| Evidence reader | Verify an authorized session with its log, receipt, expected session ID and independently trusted public key. No HMAC secret or private key. |
+| Evidence reader | Request verification of an authorized session. The verifier uses public trust only. A reader receives a verdict and cannot inspect registration separately. |
 | Key and recovery custodians | Provision, rotate and recover under separate approvals. An HMAC secret also permits signing. |
 | Host security team | Protect access records, enforce tenant-specific retention, investigate denials and arrange independent review. |
 | Agentboxx maintainers | Maintain the local evidence formats, key provider interfaces and verification behavior. |
+
+The proposed service owner would own availability, isolation, rollout,
+on-call response and rollback. The enterprise administrator would own
+membership and grant lifecycle. Both appointments and a named incident
+lead are required before any pilot. No role inherits another implicitly.
 
 ## Request and evidence flow
 
@@ -72,12 +113,33 @@ A running recorder may already hold signing keys. Revoking a grant cannot
 recall those keys or distributed evidence. Preserve historical evidence
 and distinguish untrusted keys from normally retired keys.
 
+For a suspected tenant boundary failure, stop admission, revoke affected
+service identities, isolate the tenant and preserve restricted audit
+evidence. Resume only after an independent retest. The rollback path is
+to disable the hosted endpoint, remove its storage grants and keep local
+recording and independent offline verification available.
+
 An independent reviewer should use the [PROD-002 review process](security-review.md)
 with the exact **host and SDK revisions**. Check cross-tenant and role
 denials, stale sessions, key revocation, storage ACLs, failed audit writes
 and recovery under the deployed identities. Record the reviewer, scope,
 results, exceptions and approval privately. Independent review is pending.
 The historical 0.5.1 review scope does not cover this integration.
+
+## Approval gates
+
+1. Before building a network service, record a product decision, named
+   owners, target customers, operating costs and a reviewed threat model.
+   If declined, keep identity and access entirely in the embedding host.
+2. Before a pilot, run the denial and revocation cases below against a
+   real identity provider, separate tenant accounts, durable audit storage
+   and immutable artifacts in a disposable environment. Require zero
+   unauthorized reads and zero released results on denial or audit failure.
+   Confirm the next request fails after revocation. Check audit routing,
+   in-flight revocation and rollback under identity and storage outages.
+3. Before production, require written independent review, remediation
+   evidence and explicit security and service owner sign-off. No reviewer
+   approval, production isolation or compliance claim is implied by CI.
 
 Further guidance from OWASP covers [authorization on every request](https://cheatsheetseries.owasp.org/cheatsheets/Authorization_Cheat_Sheet.html),
 [tenant isolation](https://cheatsheetseries.owasp.org/cheatsheets/Multi_Tenant_Security_Cheat_Sheet.html)
