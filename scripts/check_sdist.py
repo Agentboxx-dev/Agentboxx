@@ -24,6 +24,7 @@ def main():
         "examples/demo_agent.py",
         "examples/demo_agent_loop.py",
         "examples/operations_drill.py",
+        "examples/host_access.py",
         "examples/verify_standalone.py",
         "tests/conftest.py",
         "scripts/soak_sessions.py",

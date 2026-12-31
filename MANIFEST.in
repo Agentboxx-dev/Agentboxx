@@ -13,4 +13,5 @@ include examples/benchmark_detector.py
 include examples/demo_agent.py
 include examples/demo_agent_loop.py
 include examples/operations_drill.py
+include examples/host_access.py
 include .github/actions/verify/action.yml
