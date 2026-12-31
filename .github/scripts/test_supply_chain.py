@@ -5,6 +5,7 @@ from io import BytesIO
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
+import tomllib
 import unittest
 from unittest.mock import patch
 
@@ -73,6 +74,20 @@ class DependencyTests(unittest.TestCase):
             for pattern in ("rust/*/Cargo.lock", "verifiers/*/Cargo.lock")
             for path in deps.ROOT.glob(pattern)
         })
+
+    def test_langchain_floor_applies_to_every_locked_python_branch(self):
+        # A successful import on the CI interpreter misses fallback resolutions
+        # selected by Poetry for other Python minors.
+        with (deps.ROOT / "pyproject.toml").open("rb") as source:
+            project = tomllib.load(source)["project"]
+        self.assertIn("langchain-core>=1.3.3", project["optional-dependencies"]["langchain"])
+        packages, optional = deps.locked(deps.ROOT)
+        sdk = [p for p in packages if p[:2] == ("PyPI", "langchain-core")]
+        self.assertTrue(sdk)
+        for package in sdk:
+            with self.subTest(version=package[2]):
+                self.assertIn(package, optional)
+                self.assertGreaterEqual(tuple(map(int, package[2].split("."))), (1, 3, 3))
 
 
 class InventoryTests(unittest.TestCase):
