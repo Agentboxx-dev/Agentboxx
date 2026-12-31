@@ -4,11 +4,24 @@ Agentboxx is a tamper-evident flight recorder and security isolation harness for
 
 ## Supported Versions
 
-Only the current minor release series and the `main` branch receive security patches.
-Use `agentbox --version` to check your installation. Compare its major and
-minor numbers with the [latest stable release](https://github.com/Agentboxx-dev/Agentboxx/releases/latest).
-When a new minor series becomes current, upgrade to that series to continue
-receiving security fixes.
+Security maintenance covers the current stable minor series of `agentboxx`
+and the `main` branch. Check `agentbox --version` against the
+[latest stable release](https://github.com/Agentboxx-dev/Agentboxx/releases/latest)
+and the [compatibility matrix](docs/compatibility.md). A checkout can report
+the same version as a published wheel. Record its commit separately.
+
+| Installation | Maintenance window and upgrade action |
+| --- | --- |
+| Current stable major.minor | From the first stable release of this line until a different major.minor becomes current. Install the newest patch. Fixes ship in new releases, with no separate patch stream for each older build. |
+| Earlier stable lines | Retire when the next stable minor or major line becomes current. Upgrade to the current line. There is no guaranteed overlap or extended backport window. |
+| `main` | Receives development fixes. Deploy a reviewed release for a stable compatibility baseline. |
+| Prereleases and snapshots | No separate patch stream. A release candidate alone does not retire the stable line. |
+
+For the optional `agentboxx-fast` package, check the
+[accelerator matrix](rust/agentbox-fast/README.md). Its release numbers
+and qualified wheels are separate. An advisory identifies the affected
+package and first fixed version for each. Report suspected issues even
+on retired versions so maintainers can assess supported builds.
 
 ---
 
@@ -16,23 +29,45 @@ receiving security fixes.
 
 Please **do not open a public issue or discussion** for security vulnerabilities.
 
-### Preferred: GitHub Private Vulnerability Reporting
-Submit an advisory report through GitHub:
-1. Navigate to [Agentboxx Security Advisories](https://github.com/Agentboxx-dev/Agentboxx/security/advisories/new).
-2. Click **"Report a vulnerability"**.
-3. Include:
-   - Vulnerability type and severity assessment.
-   - Detailed proof-of-concept (PoC) or reproduction steps.
-   - Affected versions, OS, and runtime environment.
+Use [GitHub private reporting](https://github.com/Agentboxx-dev/Agentboxx/security/advisories/new)
+when **Report a vulnerability** is available. Otherwise email the maintainer
+privately at **prathmeshkokate775@gmail.com**. Start the subject with
+`[Agentboxx security]` and keep sensitive details out of the subject.
+Do not post a public issue, discussion, pull request or comment to escalate.
 
-### Alternative: Security Contact
-If you cannot use GitHub Security Advisories, contact the maintainers directly at:
-- **Email:** `prathmeshkokate775@gmail.com` (or via GitHub: [@Prathmesh010190](https://github.com/Prathmesh010190))
+Include the affected distribution and version or commit, OS, runtime,
+impact, any immediate risk and minimal steps using synthetic data.
+Never send credentials, signing material, customer data or raw evidence.
+Request a private transfer method first if sensitive details are necessary.
 
-### Response Time & SLA
-- **Initial acknowledgment:** Within 48 hours.
-- **Triage and reproduction:** Within 5 business days.
-- **Fix delivery & coordinated disclosure:** Target 14–30 days depending on severity.
+### Public response targets
+
+Targets run from receipt of the private report. Time needed to reproduce,
+test and coordinate with other projects can affect delivery.
+
+| Milestone | Maintainer target |
+| --- | --- |
+| Initial acknowledgement | Within 48 hours |
+| Triage and reproduction | Within 5 business days |
+| Fix delivery and coordinated disclosure | 14–30 days depending on severity, sooner when urgent and safe |
+
+For suspected active exploitation or immediate risk to containment, keys
+or evidence, flag the urgency privately and activate your incident process
+immediately. If acknowledgement is overdue, follow up privately with the
+original timestamp and reference. Use the email above if GitHub is unavailable.
+Maintainers should communicate delays, available mitigations and the next
+update through the private thread.
+
+These are public maintenance goals. They create no contractual service
+level, 24/7 coverage, guaranteed resolution time, long-term support or
+dedicated incident response. Enterprise operators should use their own
+escalation plan and any separately agreed written support terms.
+
+Follow [published advisories](https://github.com/Agentboxx-dev/Agentboxx/security/advisories)
+and [release notes](https://github.com/Agentboxx-dev/Agentboxx/releases)
+for affected versions, mitigations, fixes and retirements. See the
+[maintenance procedure](docs/releases/security-maintenance.md) for patch
+decisions, communication and upgrade checks.
 
 ---
 
@@ -55,7 +90,7 @@ Send sensitive findings through the private channels above.
 - **Local Backend execution:** The local backend executes directly on the host with the caller's privileges and has **no isolation boundary**. It is explicitly dev-only and unsupported for untrusted workloads.
 - **Host compromise:** Flaws that require prior root/administrator access or physical access to the host machine.
 - **Third-party software vulnerabilities:** Zero-days in Docker Engine, containerd, the Linux kernel, or Python runtime (report these upstream).
-- **Heuristic secret redaction limits:** RegEx redaction cannot detect completely arbitrary unstructured secrets. If a standard token format is missed, please submit a regular pull request.
+- **Heuristic secret redaction limits:** RegEx redaction cannot detect completely arbitrary unstructured secrets. Report missed standard token formats privately using synthetic examples.
 
 ---
 
