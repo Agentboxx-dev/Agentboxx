@@ -1,7 +1,10 @@
 name: CI
+
 on: [push, pull_request]
+
 permissions:
   contents: read
+
 jobs:
   lint:
     runs-on: ubuntu-latest
@@ -9,11 +12,15 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
+
       - run: pip install ruff
+
       - run: ruff check src tests examples scripts/check_upgrade.py scripts/crosscheck_go.py scripts/check_sdist.py
+
   compatibility:
     name: Wheel upgrades and SDKs (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
@@ -25,18 +32,22 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: '3.12'
+          python-version: "3.12"
+
       - name: Build and check the distribution pair
         shell: bash
         run: |
           python -m pip install build==1.6.1 setuptools==84.2.1 wheel==0.48.0
           python -m build --no-isolation
           python scripts/check_sdist.py dist/*.tar.gz dist/*.whl
+
       - name: Check clean installation and each supported upgrade
         shell: bash
         run: python scripts/check_upgrade.py dist/*.whl
+
       - name: Exercise installed SDK adapters with offline callbacks
         shell: bash
         run: |
@@ -45,6 +56,7 @@ jobs:
           python -m pip check
           python -c "import agents.tracing, langchain_core.callbacks.base"
           python -m pytest -q tests/test_compatibility.py tests/test_langchain_integration.py tests/test_openai_agents.py
+
   test:
     runs-on: ubuntu-latest
     strategy:
@@ -55,37 +67,49 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ matrix.python-version }}
+
       - run: pip install -e ".[dev]"
+
       - name: Pre-pull test container image
         run: |
           for i in 1 2 3; do docker pull python:3.12-slim && break || sleep 5; done
+
       - name: Tests
         if: matrix.python-version != '3.12'
         run: pytest
+
       - name: Tests with coverage
         if: matrix.python-version == '3.12'
         run: pytest --cov=agentbox --cov-report=term-missing
+
   cross-verify:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
+
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version: "1.22"
+
       - name: Build Go verifier (standard library only)
         working-directory: verifiers/go
         run: go vet ./... && go build -o agentbox-verify main.go
+
       - run: pip install -e . cryptography
+
       - name: Cross-verify Python and Go
         run: python scripts/crosscheck_go.py verifiers/go/agentbox-verify
+
   test-windows:
     runs-on: windows-latest
     strategy:
@@ -96,28 +120,88 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
       - name: Add Git Bash to PATH
         run: echo "C:\Program Files\Git\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ matrix.python-version }}
+
       - run: pip install -e ".[dev]"
+
       - name: Tests (skip Docker-dependent)
         run: pytest -k "not docker and not container" --ignore=tests/test_docker_backend.py
+
+  test-windows-docker:
+    name: Windows Docker sandbox
+    # Needs a self-hosted runner. Set the WINDOWS_DOCKER_RUNNER repository variable to 'true' once it exists.
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.WINDOWS_DOCKER_RUNNER == 'true'
+    runs-on: [self-hosted, windows, docker-linux]
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Add Git Bash to PATH
+        run: echo "C:\Program Files\Git\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Require a Linux-container Docker daemon
+        shell: bash
+        run: |
+          os_type=$(docker info --format '{{.OSType}}')
+          echo "Docker OSType: $os_type"
+          test "$os_type" = linux
+          docker pull python:3.12-slim
+
+      - run: pip install -e ".[dev]"
+
+      - name: Docker sandbox tests
+        shell: bash
+        run: |
+          rm -f docker-results.xml profile-results.xml
+          python -m pytest -v -rs --junitxml=docker-results.xml \
+            tests/test_docker_backend.py tests/test_docker_events.py \
+            tests/test_docker_limits.py tests/test_assert_command_safety.py
+          python -m pytest -v -rs --junitxml=profile-results.xml \
+            tests/test_isolation_profiles.py -k "test_live_profile and runc"
+
+      - name: Require that no test was skipped
+        shell: bash
+        run: |
+          python - <<'PY'
+          import sys
+          import xml.etree.ElementTree as ET
+
+          for report in ("docker-results.xml", "profile-results.xml"):
+              cases = list(ET.parse(report).getroot().iter("testcase"))
+              skipped = [c.get("name") for c in cases if c.find("skipped") is not None]
+              if not cases or skipped:
+                  sys.exit(f"{report}: collected {len(cases)}, skipped {skipped}")
+          PY
+
   cross-verify-rust:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
+
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           toolchain: stable
           components: rustfmt, clippy
           targets: wasm32-unknown-unknown
+
       - name: Check, test, and build Rust & WASM verifiers
         working-directory: verifiers/rust
         run: |
@@ -126,11 +210,14 @@ jobs:
           cargo test --locked
           cargo build --locked -p agentbox-verify --release
           cargo build --locked -p agentbox-verifier-wasm --target wasm32-unknown-unknown --release
+
       - run: pip install -e . cryptography
+
       - name: Cross-verify Python and Rust
         run: |
           python scripts/crosscheck_go.py verifiers/rust/target/release/agentbox-verify
           python scripts/crosscheck_rust.py verifiers/rust/target/release/agentbox-verify
+
       - name: Run the historical vectors in the compiled WASM verifier
         run: |
           version=$(python -c 'import tomllib; print(next(p["version"] for p in tomllib.load(open("verifiers/rust/Cargo.lock", "rb"))["package"] if p["name"] == "wasm-bindgen"))')
@@ -138,25 +225,30 @@ jobs:
           "$RUNNER_TEMP/bindgen/bin/wasm-bindgen" --target nodejs --out-dir "$RUNNER_TEMP/wasm" \
             verifiers/rust/target/wasm32-unknown-unknown/release/agentbox_verifier_wasm.wasm
           node scripts/crosscheck_wasm.cjs "$RUNNER_TEMP/wasm/agentbox_verifier_wasm.js"
+
   fast-rust:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
+
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           toolchain: stable
           components: rustfmt, clippy
+
       - name: Check and test agentboxx-fast Rust crate
         working-directory: rust/agentbox-fast
         run: |
           cargo fmt --all -- --check
           cargo clippy --locked --all-targets -- -D warnings
           cargo test --locked
+
       - name: Build extension and run parity + benchmark checks
         run: |
           pip install -e ".[dev]" maturin
@@ -164,6 +256,7 @@ jobs:
           pip install /tmp/dist-fast/*.whl
           pytest -q tests/test_workspace.py tests/test_redact.py tests/test_fast_parity.py
           python scripts/benchmark_fast.py
+
   agentbox-run:
     needs: [lint, test]
     runs-on: ubuntu-latest
@@ -171,19 +264,24 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
+
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version: "1.24.x"
           cache: false
+
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           toolchain: stable
           components: rustfmt, clippy
           targets: x86_64-unknown-linux-musl,aarch64-unknown-linux-musl
+
       - run: pip install -e ".[dev]"
+
       - name: Test runner and verify static binaries
         working-directory: rust/agentbox-run
         run: |
