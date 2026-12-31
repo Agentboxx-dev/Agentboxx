@@ -518,25 +518,6 @@ The log format is documented in [docs/log-format.md](docs/log-format.md) and des
 - Semantic detection uses supplied thought text. Goal drift requires a nonempty goal. Text similarity is a heuristic and cannot establish whether an action advances the task.
 - Error signatures cover Python, Node.js, Go, Rust, Java and Ruby. Other languages use a generic fallback.
 
-## Roadmap
-
-- [x] Signed, hash-chained event log with verification
-- [x] Docker sandbox backend
-- [x] Loop detection with hint feedback
-- [x] ReAct-style agent loop
-- [x] Stable error signatures for Python, Node.js, Go, Rust, Java and Ruby
-- [x] Truncation detection with a signed closing manifest
-- [x] Secret redaction before signing
-- [x] Output size cap and process-tree kill on timeout ([#22](https://github.com/Agentboxx-dev/Agentboxx/issues/22))
-- [x] Sandbox resource and crash events (Docker backend)
-- [x] Public-key signing so third parties can verify logs ([#23](https://github.com/Agentboxx-dev/Agentboxx/issues/23))
-- [x] Validate against a live model ([#5](https://github.com/Agentboxx-dev/Agentboxx/issues/5))
-- [x] Network egress filtering proxy & connection audit events ([#24](https://github.com/Agentboxx-dev/Agentboxx/issues/24))
-- [x] Session replay UI ([#29](https://github.com/Agentboxx-dev/Agentboxx/issues/29))
-- [x] First-class MCP tool-call recording ([#50](https://github.com/Agentboxx-dev/Agentboxx/issues/50))
-- [x] Semantic drift detector ([#30](https://github.com/Agentboxx-dev/Agentboxx/issues/30))
-- [ ] Threshold calibration on recorded sessions
-
 ## Live Model Execution & Task Contracts
 
 You can connect real LLMs (Gemini, Claude, etc.) directly to Agentboxx with host-side task contracts:
