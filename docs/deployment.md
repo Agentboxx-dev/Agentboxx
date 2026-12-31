@@ -4,8 +4,8 @@ Agentboxx runs inside a trusted Python application. The application owns
 admission, worker supervision, storage and alerts. There is no separate
 Agentboxx server to start. Begin with one worker and synthetic evidence.
 Use the [operational runbooks](operations.md) if any check fails.
-For shared hosts, apply the [identity and access decision](identity-and-access.md)
-before admitting a tenant or granting access to its evidence.
+For shared hosts, see the [hosted access proposal](identity-and-access.md).
+Today the embedding application must enforce all tenant and role checks.
 
 ## Choose the build and profile
 
