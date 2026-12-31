@@ -6,6 +6,14 @@ line. The [security policy](../SECURITY.md) covers that line and main.
 Only released packages establish a compatibility baseline. A checkout of
 main can contain unreleased changes while reporting the latest version.
 
+For example, another stable 0.5 patch would keep this line current.
+A 0.6 release candidate would also leave it current. The first stable
+0.6 release would retire 0.5.x. These examples set no release date.
+Plan the migration before that transition. Historical upgrade fixtures
+test evidence readability and confer no backport entitlement. See the
+[maintenance procedure](releases/security-maintenance.md) for urgent
+exceptions, notices and rollout decisions.
+
 ## What applications can rely on
 
 Patch releases preserve documented calls, CLI usage and the ability to
