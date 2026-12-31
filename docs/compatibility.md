@@ -39,6 +39,22 @@ upstream release. Review the [dependency checks](releases/supply-chain.md)
 before enabling extras. The optional native accelerator has its own
 [version and platform matrix](../rust/agentbox-fast/README.md).
 
+### LangChain on main
+
+The unreleased `langchain` extra requires `langchain-core>=1.3.3`. Existing
+applications pinned below that floor should resolve their framework and
+callback dependencies together in a fresh environment. Run `python -m pip check`
+and exercise a successful tool call, a failed tool call and nested
+chain completion before rollout. If the constraints conflict, keep the
+integration off until the application can upgrade. Base installs do not
+require LangChain.
+
+The [Poetry lock range](https://python-poetry.org/docs/pyproject/#requires-python)
+covers Python 3 from 3.10 onward. It lets the resolver select SDK releases
+that declare a Python 4 upper bound. It does not change the wheel's core
+Python requirement or extend the tested matrix. A successful callback
+test alone does not clear the [strict extras review](releases/supply-chain.md).
+
 ## Deprecation and exceptions
 
 Before retiring a public interface, announce the replacement, migration
