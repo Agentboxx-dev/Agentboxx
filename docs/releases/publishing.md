@@ -29,6 +29,9 @@ transferring or recreating a repository.
 
 ## Before either release
 
+For security patches, coordinate disclosure and the first public change
+using the [maintenance procedure](security-maintenance.md) before starting.
+
 1. Merge the reviewed version change and changelog. Wait for successful push
    CI on the exact current `main` commit. Check the release PR's packaging
    results and any applicable native matrix. If main moves, review again.

@@ -144,6 +144,9 @@ Do not infer an end time or duration from the recovery time.
 
 ## Upgrade and rollback
 
+For a security update, check the [supported line and private escalation
+channels](../SECURITY.md) and the [patch notice](releases/security-maintenance.md#decide-what-to-upgrade).
+
 1. Save the known-good wheel, dependencies, configuration, trust policy
    and deployment record. Check their recoverability. Drain current jobs
    and reconcile sealed and archived evidence before replacement.
