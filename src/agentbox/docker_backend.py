@@ -321,6 +321,8 @@ def run_eval_container(
             docker_cmd,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=timeout_s + 10,
         )
         duration_ms = int((time.monotonic() - t0) * 1000)
