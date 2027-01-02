@@ -8,6 +8,6 @@ description = "Pure-Rust log and Ed25519 receipt verifier core for Agentboxx."
 [dependencies]
 ed25519-dalek = "2"
 hex = "0.4"
-hmac = "0.12"
+hmac = "0.13"
 serde_json = { version = "1", features = ["raw_value"] }
 sha2 = "0.10"
